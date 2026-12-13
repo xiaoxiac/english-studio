@@ -123,29 +123,71 @@ async function metered(info, signal, execute) {
     inFlight = false;
   }
 }
-async function request(url, body, signal, sse = false, probe = false) {
+async function request(
+  url,
+  body,
+  signal,
+  sse = false,
+  probe = false,
+  audioSize = 0,
+) {
   check(
     url === endpoint(true) || url === endpoint(),
     '禁止向非当前业务空间发送凭据',
   );
   const key = probe ? 'invalid-cors-test-key' : await access.token(signal);
   check(url === endpoint(true) || url === endpoint(), '业务空间已更改，请重试');
-  return fetch(url, {
-    method: 'POST',
-    credentials: 'omit',
-    cache: 'no-store',
-    referrerPolicy: 'no-referrer',
-    redirect: 'error',
-    signal,
-    headers: {
-      Authorization: 'Bearer ' + key,
-      'Content-Type': 'application/json',
-      ...(sse ? { 'X-DashScope-SSE': 'enable' } : {}),
-    },
-    body,
-  });
+  if (navigator.onLine === false) throw Error('设备当前离线，请联网后再试');
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      redirect: 'error',
+      signal,
+      headers: {
+        Authorization: 'Bearer ' + key,
+        'Content-Type': 'application/json',
+        ...(sse ? { 'X-DashScope-SSE': 'enable' } : {}),
+      },
+      body,
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.name === 'AbortError') throw error;
+    if (probe)
+      throw Error(
+        '未收到可读取的百炼响应。请检查网络、业务空间地址和浏览器跨域限制',
+      );
+    const label = audioSize
+      ? '音频请求（编码后约 ' + (audioSize / 1e6).toFixed(2) + ' MB）'
+      : '百炼请求';
+    throw Error(
+      label +
+        '未取得 HTTP 响应，无法确认是否计费。' +
+        (audioSize
+          ? '请先检测百炼连接' +
+            (audioSize > 3100000 ? '，再尝试短段上传' : '，或换网络后重试')
+          : '请检查网络或跨域限制'),
+    );
+  }
 }
-async function readChat(response, entry) {
+async function readChat(response, entry, signal) {
+  try {
+    return await readChatBody(response, entry);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof TypeError || error.name === 'NetworkError')
+      throw Error(
+        '已收到百炼响应，但读取结果时连接中断，可能已计费。请保持前台并检查网络',
+      );
+    if (error instanceof SyntaxError)
+      throw Error('百炼返回的数据无法解析，可能已计费。请检查连接和模型设置');
+    throw error;
+  }
+}
+async function readChatBody(response, entry) {
   entry.requestId = response.headers.get('x-request-id');
   if (!response.ok)
     throw Error(
@@ -170,8 +212,9 @@ async function readChat(response, entry) {
       if (!line.startsWith('data:')) continue;
       const s = line.slice(5).trim();
       if (s === '[DONE]') {
-        ended = true;
-        continue;
+        // The SSE terminator is definitive. Do not wait for a proxy to close the connection.
+        reader.cancel().catch(() => {});
+        return raw;
       }
       if (!s) continue;
       const r = JSON.parse(s);
@@ -199,7 +242,7 @@ const provider = {
   }) {
     const url = endpoint(true);
     check(model, '请配置任务模型');
-    const audioInput = media.some((v) => v.type === 'input_audio');
+    const audioInput = media.find((v) => v.type === 'input_audio');
     const params = JSON.parse(settings.params);
     let correction = '';
     for (let n = 0; n <= retries; n++) {
@@ -236,8 +279,17 @@ const provider = {
         },
         signal,
         async (entry) => {
-          const res = await request(url, JSON.stringify(body), signal);
-          return readChat(res, entry);
+          const res = await request(
+            url,
+            JSON.stringify(body),
+            signal,
+            false,
+            false,
+            audioInput?.input_audio.data.length,
+          );
+          if (audioInput && res.status === 413)
+            throw Error('API HTTP 413，音频请求过大，请尝试短段上传');
+          return readChat(res, entry, signal);
         },
       );
       try {
@@ -258,8 +310,7 @@ const provider = {
     }
   },
 };
-async function probeChat(omni) {
-  const model = omni ? settings.omni : settings.daily;
+async function checkChatConnection(model) {
   const response = await request(
     endpoint(true),
     JSON.stringify({
@@ -271,7 +322,13 @@ async function probeChat(omni) {
     false,
     true,
   );
-  notify(
-    '浏览器可读取 HTTP ' + response.status + '，仅验证跨域响应，未验证模型权限',
+  response.body?.cancel().catch(() => {});
+  return (
+    '浏览器可读取 HTTP ' +
+    response.status +
+    '。检测使用无效测试凭据，401 或 403 可以出现。未验证真实密钥、模型权限或音频上传。'
   );
+}
+async function probeChat(omni) {
+  notify(await checkChatConnection(omni ? settings.omni : settings.daily));
 }

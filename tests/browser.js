@@ -162,6 +162,11 @@ try {
     }
     const req = route.request(),
       body = req.postDataJSON();
+    if (req.headers().authorization === 'Bearer invalid-cors-test-key') {
+      assert.deepEqual(body.messages, [{ role: 'user', content: 'test' }]);
+      assert.equal(body.model, 'qwen3.5-omni-plus');
+      return route.fulfill({ status: 401, body: 'expected probe response' });
+    }
     assert.ok(req.headers().authorization === 'Bearer ' + fixtureKey);
     const respond = (parts) =>
       route.fulfill({
@@ -311,6 +316,10 @@ try {
     mimeType: 'audio/wav',
     buffer: Buffer.from(encoded, 'base64'),
   });
+  await ui('audioOptions-model').selectOption('qwen3.5-omni-plus');
+  await ui('probeRecording').click();
+  await wait(() => $('recordProbeStatus').textContent.includes('HTTP 401'));
+  assert.equal(omniCalls, 0);
   await ui('audioOptions-consent').check();
   await ui('classForm-content').fill('observation');
   await ui('analyze').click();
@@ -427,6 +436,77 @@ try {
   console.log(
     'PASS nine-part Omni analysis, precise validation errors and resume from segment five',
   );
+  const diagnostic = await run(async () => {
+    const original = window.fetch;
+    const controller = new AbortController();
+    let sends = 0;
+    const fail = async () => {
+      throw new TypeError('Load failed');
+    };
+    const attempt = async (id, get) => {
+      try {
+        await analyzeParts(
+          id,
+          settings.alternative,
+          [{ start: 0, end: 210, format: 'wav', get }],
+          controller.signal,
+        );
+        return 'unexpected success';
+      } catch {
+        return $('recordStatus').textContent;
+      }
+    };
+    try {
+      window.fetch = () => {
+        sends++;
+        return fail();
+      };
+      const decode = await attempt('decode-error', fail);
+      const upload = await attempt(
+        'upload-error',
+        () => new Blob([new Uint8Array(6720044)]),
+      );
+      window.fetch = async () => {
+        sends++;
+        return new Response(
+          new ReadableStream({
+            start(ctrl) {
+              ctrl.error(new TypeError('Load failed'));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        );
+      };
+      const interrupted = await attempt('response-error', segments[0].get);
+      const done = await readChat(
+        new Response(
+          new ReadableStream({
+            start(ctrl) {
+              ctrl.enqueue(
+                new TextEncoder().encode(
+                  'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+                ),
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+        {},
+        controller.signal,
+      );
+      return { decode, upload, interrupted, sends, done };
+    } finally {
+      window.fetch = original;
+    }
+  });
+  assert.match(diagnostic.decode, /本机读取或解码失败/);
+  assert.match(diagnostic.upload, /8\.96 MB.*未取得 HTTP 响应.*短段上传/);
+  assert.match(diagnostic.interrupted, /读取结果时连接中断/);
+  assert.equal(diagnostic.sends, 2);
+  assert.equal(diagnostic.done, 'ok');
+  console.log(
+    'PASS credential-free Omni probe, decode/network/stream diagnostics and no paid retry',
+  );
   const streaming = await run(async () => {
     const blob = wavChunk(
       {
@@ -442,7 +522,14 @@ try {
     );
     try {
       const last = await parts.at(-1).get();
+      const signal = new AbortController().signal;
+      const short = await shortPlan('new-audio', settings.omni, parts, signal);
+      const reused = await shortPlan('long', settings.omni, parts, signal);
+      const small = await short[1].get();
       return [
+        short.map((p) => [p.start, p.end]),
+        small.size,
+        reused.map((p) => [p.start, p.end]),
         parts.length,
         last.size,
         new DataView(await last.arrayBuffer()).getInt16(444, true) > 0,
@@ -451,7 +538,39 @@ try {
       close();
     }
   });
-  assert.deepEqual(streaming, [2, 736044, true]);
+  assert.deepEqual(streaming, [
+    [
+      [0, 72],
+      [69, 141],
+      [138, 210],
+      [207, 230],
+    ],
+    2304044,
+    [
+      [0, 210],
+      [207, 230],
+    ],
+    2,
+    736044,
+    true,
+  ]);
+  const shortCalls = omniCalls;
+  failAt = shortCalls + 2;
+  const shortStatus = await run(async () => {
+    const parts = wavParts(210, segments[0].get);
+    const attempt = () =>
+      run((signal) =>
+        analyzeParts('short-test', settings.alternative, parts, signal, true),
+      );
+    const stopped = await attempt().then(
+      () => '',
+      () => $('recordStatus').textContent,
+    );
+    return [stopped, (await attempt()).length];
+  });
+  assert.match(shortStatus[0], /第 2 \/ 3 段.*已完成 1 段/);
+  assert.equal(shortStatus[1], 3);
+  assert.equal(omniCalls, shortCalls + 4);
   console.log(
     'PASS WAV splitting, streaming decode, overlap and interrupted segment retry',
   );

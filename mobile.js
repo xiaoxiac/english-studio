@@ -151,67 +151,55 @@ async function streamingParts(file, signal) {
     const first = await track.getFirstTimestamp(),
       duration = (await track.computeDuration()) - first;
     check(Number.isFinite(duration) && duration > 0, '无法获取时长');
-    const parts = [];
-    for (let start = 0; start < duration; start += 207) {
-      const end = Math.min(duration, start + 210);
-      parts.push({
-        start,
-        end,
-        format: 'wav',
-        get: async () => {
-          const mono = new Float32Array(Math.floor((end - start) * 16000));
-          let frames = 0;
-          for await (const { buffer, timestamp } of sink.buffers(
-            first + start,
-            first + end,
-          )) {
-            signal.throwIfAborted();
-            const offset = Math.round((timestamp - first - start) * 16000);
-            const scale = buffer.sampleRate / 16000;
-            const planes = Array.from(
-              { length: buffer.numberOfChannels },
-              (_, i) => buffer.getChannelData(i),
+    const parts = wavParts(duration, async (start, end) => {
+      const mono = new Float32Array(Math.floor((end - start) * 16000));
+      let frames = 0;
+      for await (const { buffer, timestamp } of sink.buffers(
+        first + start,
+        first + end,
+      )) {
+        signal.throwIfAborted();
+        const offset = Math.round((timestamp - first - start) * 16000);
+        const scale = buffer.sampleRate / 16000;
+        const planes = Array.from({ length: buffer.numberOfChannels }, (_, i) =>
+          buffer.getChannelData(i),
+        );
+        for (
+          let j = Math.max(0, -offset);
+          j < buffer.length / scale && j + offset < mono.length;
+          j++
+        ) {
+          const a = Math.floor(j * scale),
+            b = Math.min(
+              buffer.length,
+              Math.max(a + 1, Math.floor((j + 1) * scale)),
             );
-            for (
-              let j = Math.max(0, -offset);
-              j < buffer.length / scale && j + offset < mono.length;
-              j++
-            ) {
-              const a = Math.floor(j * scale),
-                b = Math.min(
-                  buffer.length,
-                  Math.max(a + 1, Math.floor((j + 1) * scale)),
-                );
-              let sum = 0;
-              for (const plane of planes)
-                for (let k = a; k < b; k++) sum += plane[k];
-              mono[offset + j] = sum / planes.length / (b - a);
-              frames++;
-            }
-          }
-          check(frames > 0, '该分段解码失败，请尝试兼容模式');
-          return wavChunk(
-            { numberOfChannels: 1, getChannelData: () => mono },
-            0,
-            end - start,
-          );
-        },
-      });
-      if (end === duration) break;
-    }
+          let sum = 0;
+          for (const plane of planes)
+            for (let k = a; k < b; k++) sum += plane[k];
+          mono[offset + j] = sum / planes.length / (b - a);
+          frames++;
+        }
+      }
+      check(frames > 0, '该分段解码失败，请尝试兼容模式');
+      return wavChunk(
+        { numberOfChannels: 1, getChannelData: () => mono },
+        0,
+        end - start,
+      );
+    });
     return { parts, close: () => input.dispose() };
   } catch (e) {
     input.dispose();
     throw e;
   }
 }
-async function recordingParts(file, signal) {
+async function recordingParts(file, signal, short = false) {
   const direct = file.size < 7200000 && /\.(aac|wav|mp3)$/i.test(file.name);
-  if (!direct && !$('audioOptions-compat').checked) {
+  if ((!direct || short) && !$('audioOptions-compat').checked) {
     try {
       const result = await streamingParts(file, signal);
-      $('recordStatus').textContent =
-        '按需解码 · ' + result.parts.length + ' 段 · 已完成的分段会自动跳过';
+      $('recordStatus').textContent = '按需解码 · 正在检查已保存的分段';
       return result;
     } catch {
       signal.throwIfAborted();
@@ -220,7 +208,7 @@ async function recordingParts(file, signal) {
   $('recordStatus').textContent =
     '兼容模式 · 将在本机解码录音，请保持页面在前台';
   return {
-    parts: await audioParts(file, await file.arrayBuffer()),
+    parts: await audioParts(file, await file.arrayBuffer(), short),
     close: () => {},
   };
 }

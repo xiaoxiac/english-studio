@@ -63,6 +63,7 @@ function setupClassroom() {
     model: ['录音模型', {}],
     compare: ['对比两种 Omni（额外付费）', 'checkbox'],
     retain: ['保留原录音到本地及完整备份', 'checkbox'],
+    short: ['短段上传（每段最多 72 秒，请求次数和费用可能增加）', 'checkbox'],
     compat: ['兼容模式（分段解码失败时使用）', 'checkbox'],
     consent: ['已取得录音及上传授权', 'checkbox'],
   });
@@ -403,28 +404,35 @@ function wavChunk(buffer, start, end) {
   }
   return new Blob([bytes], { type: 'audio/wav' });
 }
-async function audioParts(file, bytes) {
+// Keep the original 210 s boundaries as cache keys. In short mode only
+// decode requested subranges, with the same three-second overlap.
+function wavParts(duration, read) {
+  const parts = [];
+  for (let start = 0; start < duration; start += 207) {
+    const end = Math.min(duration, start + 210);
+    parts.push({
+      start,
+      end,
+      format: 'wav',
+      get: () => read(start, end),
+      read,
+    });
+    if (end === duration) break;
+  }
+  return parts;
+}
+async function audioParts(file, bytes, short = false) {
   const format = file.name.split('.').pop().toLowerCase();
   const decoder = new OfflineAudioContext(1, 1, 16000);
   const audio = await decoder.decodeAudioData(bytes);
-  const parts = [];
   if (
+    (!short || (audio.duration <= 72 && file.size <= 2304044)) &&
     ['wav', 'mp3', 'aac'].includes(format) &&
     file.size < 7200000 &&
     audio.duration <= 10800
   )
     return [{ get: () => file, start: 0, end: audio.duration, format }];
-  for (let start = 0; start < audio.duration; start += 207) {
-    const end = Math.min(audio.duration, start + 210);
-    parts.push({
-      start,
-      end,
-      format: 'wav',
-      get: () => wavChunk(audio, start, end),
-    });
-    if (end === audio.duration) break;
-  }
-  return parts;
+  return wavParts(audio.duration, (start, end) => wavChunk(audio, start, end));
 }
 const reportFields = [
   '课堂概要',
@@ -448,12 +456,51 @@ const reportFields = [
 ];
 const evidenceRules =
   '以实际录音证据为准，观察与推测分开。不得虚构说话人、原话、时间、发音问题或教材。无法确认写未知并说明原因，提示后答对不算掌握。';
+function analysisId(hash, model, part) {
+  return [hash, model, part.start, part.end].join(':');
+}
+async function shortPlan(hash, model, parts, signal) {
+  const plan = [];
+  for (const part of parts) {
+    signal.throwIfAborted();
+    if (
+      part.end - part.start <= 72 ||
+      !part.read ||
+      (await get('analysis', analysisId(hash, model, part)))
+    ) {
+      plan.push(part);
+      continue;
+    }
+    for (let start = part.start; start < part.end; start += 69) {
+      const end = Math.min(start + 72, part.end);
+      plan.push({
+        start,
+        end,
+        format: 'wav',
+        get: () => part.read(start, end),
+      });
+      if (end === part.end) break;
+    }
+  }
+  return plan;
+}
 async function analyzePart(hash, model, part, signal) {
-  const id = [hash, model, part.start, part.end].join(':');
+  const id = analysisId(hash, model, part);
   const cached = await get('analysis', id);
   if (cached) return cached;
   const duration = part.end - part.start;
-  const data = (await dataURL(await part.get())).split(',')[1];
+  let data;
+  try {
+    const blob = await part.get();
+    signal.throwIfAborted();
+    data = (await dataURL(blob)).split(',')[1];
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error.name === 'AbortError') throw error;
+    throw Error(
+      '本机读取或解码失败，本段尚未上传。请确认文件已下载到本机，或勾选兼容模式',
+    );
+  }
   const { value } = await provider.chat({
     task: '转写与录音分析',
     model,
@@ -491,7 +538,8 @@ async function analyzePart(hash, model, part, signal) {
   await put('analysis', row);
   return row;
 }
-async function analyzeParts(hash, model, parts, signal) {
+async function analyzeParts(hash, model, parts, signal, short = false) {
+  if (short) parts = await shortPlan(hash, model, parts, signal);
   const results = [];
   for (const [i, part] of parts.entries()) {
     signal.throwIfAborted();
@@ -510,7 +558,7 @@ async function analyzeParts(hash, model, parts, signal) {
         reason +
         '。已完成 ' +
         results.length +
-        ' 段。用本机相同文件和模型重试会跳过已保存的分段。';
+        ' 段。使用相同文件、模型和分段设置重试会跳过已保存的分段。';
       throw error;
     }
   }
@@ -537,6 +585,17 @@ function dedup(parts) {
     }
   return result;
 }
+on('probeRecording', async () => {
+  const status = $('recordProbeStatus');
+  status.textContent = '正在检测百炼连接…';
+  try {
+    status.textContent = await checkChatConnection(
+      $('audioOptions-model').value,
+    );
+  } catch (error) {
+    status.textContent = safeMessage(error.message);
+  }
+});
 on('analyze', () =>
   run(async (signal) => {
     const file = $('recording').files[0],
@@ -546,8 +605,14 @@ on('analyze', () =>
     $('classResult').textContent = '';
     $('recordStatus').textContent = '识别录音…';
     $('progress').textContent = '识别录音…';
-    const hash = await digest(await file.arrayBuffer()),
-      id = 'class:' + hash;
+    const hash = await digest(
+      await file.arrayBuffer().catch(() => {
+        $('recordStatus').textContent =
+          '无法读取录音，请先下载到本机后重新选择';
+        throw Error($('recordStatus').textContent);
+      }),
+    );
+    const id = 'class:' + hash;
     const old = await get('learningEvents', id);
     const models = [
       ...new Set(
@@ -568,11 +633,11 @@ on('analyze', () =>
       return;
     }
     $('progress').textContent = '正在解码音频…';
-    const { parts, close } = await recordingParts(file, signal),
+    const { parts, close } = await recordingParts(file, signal, opts.short),
       analyses = [];
     try {
       for (const m of models) {
-        const result = await analyzeParts(hash, m, parts, signal);
+        const result = await analyzeParts(hash, m, parts, signal, opts.short);
         analyses.push({
           model: m,
           transcript: dedup(result),
