@@ -62,7 +62,7 @@ const vendorDigests = {
     '1baa1844c89c80a5b2797c916e75ab29254be46d8e9cb53cb6364d7aad84be36',
 };
 const suspect =
-  /(?:\bsk-[a-zA-Z0-9_-]{12,}|\bE[SLBF]1-[a-zA-Z0-9_+=/-]{32,}|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_)[\w-]{20,}|["']?(?:api[_-]?key|prfOutput|deviceKey|client_secret|protectedKey|shortcut|credential|dek|kek)["']?\s*[:=]\s*["'][\w+/=-]{24,}|["']seedVersion["']\s*:)/i;
+  /(?:\bsk-[\w.~+/=-]{12,}|\bE[SLBF]1-[a-zA-Z0-9_+=/-]{32,}|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_)[\w-]{20,}|["']?(?:api[_-]?key|prfOutput|deviceKey|client_secret|protectedKey|shortcut|credential|dek|kek)["']?\s*[:=]\s*["'][\w+/=-]{24,}|["']seedVersion["']\s*:)/i;
 const output = new Map();
 if (!(await lstat('vendor')).isDirectory())
   throw Error('vendor 必须是本地目录');

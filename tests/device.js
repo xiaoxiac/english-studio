@@ -15,7 +15,8 @@ const channel = process.env.CHROME_CHANNEL || 'chrome';
 const browser = await chromium.launch({ channel });
 const errors = [];
 const key = fakeKey(),
-  replacement = fakeKey();
+  replacement =
+    fakeKey().slice(0, 7) + '.~+/' + fakeKey().slice(3).repeat(6) + '==';
 let calls = 0;
 async function device(hasPrf) {
   const context = await browser.newContext({
@@ -75,7 +76,47 @@ try {
   assert.ok(
     await page.evaluate(async (k) => (await access.token()) === k, key),
   );
-  await setKey(page, replacement);
+  await page.fill('#workspaceURL', workspace);
+  await page.fill('#deviceKey', '\u200b' + replacement + '\u200b');
+  await page.click('#saveDevice');
+  await page.waitForFunction(() => !$('saveDevice').disabled);
+  assert.ok(
+    await page.evaluate(async (v) => (await access.token()) === v, replacement),
+    'Pasted Bearer token must round-trip without boundary formatting',
+  );
+  for (const [invalid, expected] of [
+    ['', /请先粘贴/],
+    ['sk-' + '****', /脱敏/],
+    ['sk-' + 'short', /不完整/],
+    ['sk-' + 'sp-' + key.slice(3), /套餐/],
+    ['st-' + key.slice(3), /临时/],
+    ['ws-' + key.slice(3), /开头/],
+    [key + ' extra', /空格/],
+    [key + ':extra', /字符/],
+    [key.repeat(90), /过长/],
+    [key + '\u200bextra', /不可见/],
+    ['Bearer ' + key, /Bearer/],
+  ]) {
+    await page.fill('#deviceKey', invalid);
+    await page.click('#saveDevice');
+    await page.waitForFunction(() => !$('saveDevice').disabled);
+    assert.ok(
+      await page.evaluate(
+        async ({ v, original }) =>
+          !$('deviceKey').value &&
+          (await access.token()) === v &&
+          !$('toast').textContent.includes(original) &&
+          safeMessage('Bearer ' + v) === '[已隐藏]' &&
+          safeMessage(v) === '[已隐藏]',
+        { v: replacement, original: key },
+      ),
+    );
+    assert.ok(expected.test(await page.textContent('#toast')));
+  }
+  assert.equal(calls, 0);
+  console.log(
+    'PASS extended Bearer format, safe paste, local errors and preservation of previous encrypted key',
+  );
   await page.evaluate(async () => {
     await put('profile', { id: 'student', grade: 'sample-grade' });
     await cache('example', {

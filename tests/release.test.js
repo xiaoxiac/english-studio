@@ -60,6 +60,7 @@ test('Pages release allowlist, CSP, credential scanner and dependency integrity'
     clean = readFileSync(app);
   for (const sample of [
     fake,
+    fake.slice(0, 7) + '.~+/' + fake.slice(7) + '==',
     'EF1-' + randomBytes(32).toString('base64url') + '.abcdef',
     'EL1-' + randomBytes(32).toString('base64url'),
     JSON.stringify({ prfOutput: randomBytes(32).toString('base64') }),

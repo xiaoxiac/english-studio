@@ -27,7 +27,7 @@ let state = {},
   toastTimer;
 function safeMessage(msg) {
   return String(msg).replace(
-    /(?:\bsk-[\w-]{12,}|\bE[SLBF]1-[\w+/=-]{32,}|Bearer\s+[\w.+/=-]+)/gi,
+    /(?:\bsk-[\w.~+/=-]{12,}|\bE[SLBF]1-[\w+/=-]{32,}|Bearer\s+[\w.~+/=-]+)/gi,
     '[已隐藏]',
   );
 }

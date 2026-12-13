@@ -12,6 +12,45 @@ function takeSecret(id) {
   field.value = '';
   return value;
 }
+// Check paste syntax only. Model access is verified by the provider on use.
+function parseDeviceKey(input) {
+  check(input.length <= 4096, '粘贴内容过长，请只复制一枚 API Key');
+  const secret = input.replace(
+    /^[\s\u200B-\u200F\u2060]+|[\s\u200B-\u200F\u2060]+$/gu,
+    '',
+  );
+  check(secret, '请先粘贴本机的百炼 API Key');
+  check(
+    !/[*＊•●…]|\.\.\./.test(secret),
+    '这是脱敏或省略的内容，请复制创建时保存的完整 API Key',
+  );
+  check(!/^st-/.test(secret), '临时密钥会过期，请使用百炼通用 API Key');
+  check(
+    !/^sk-sp-/.test(secret),
+    '套餐专属 Key 不适用，请使用当前业务空间的通用 API Key',
+  );
+  check(
+    !/^(?:Bearer\s|Authorization:|(?:export\s+)?DASHSCOPE_API_KEY\s*=|["'“‘`])/i.test(
+      secret,
+    ),
+    '请只粘贴密钥本身，不要包含 Bearer、变量名或引号',
+  );
+  check(
+    secret.startsWith('sk-'),
+    '百炼通用 API Key 应以 sk- 开头，请检查复制的内容',
+  );
+  check(
+    !/[\s\u200B-\u200F\u2060]/u.test(secret),
+    '密钥中含空格或不可见字符，请从原始来源重新复制',
+  );
+  check(secret.length >= 15, '密钥可能不完整，请重新复制完整的 API Key');
+  // RFC 6750 section 2.1. Never silently change characters inside the token.
+  check(
+    /^sk-[\w.~+/-]{12,}=*$/.test(secret),
+    '密钥中含不支持的字符，请检查标点或引号',
+  );
+  return secret;
+}
 function checkWorkspace(value) {
   check(
     /^https:\/\/ws-[a-z0-9-]+\.[a-z0-9-]+\.maas\.aliyuncs\.com$/.test(value),
@@ -61,7 +100,7 @@ function deviceAccess() {
     $('clearDevice').textContent = entry ? '清除本机密钥' : '清除当前密钥';
   }
   on('saveDevice', async () => {
-    const secret = takeSecret('deviceKey').trim();
+    const input = takeSecret('deviceKey');
     allowDeviceKey();
     ensureUnlocked();
     const address = checkWorkspace(
@@ -69,10 +108,7 @@ function deviceAccess() {
         .value.trim()
         .replace(/\/(?:api\/v1\/?)?$/, ''),
     );
-    check(
-      /^sk-[a-zA-Z0-9_-]{12,256}$/.test(secret),
-      '请填写有效的百炼长期 API Key',
-    );
+    const secret = parseDeviceKey(input);
     const bytes = vaultBytes(secret);
     try {
       const cipher = await encryptBytes(
@@ -98,7 +134,7 @@ function deviceAccess() {
       });
       show(address);
       $('clearDevice').textContent = '清除本机密钥';
-      notify('已加密保存。可通过短句试听验证模型权限');
+      notify('已在本机加密保存，尚未验证百炼权限。短句试听可能计费。');
     } finally {
       bytes.fill(0);
     }
