@@ -175,3 +175,64 @@ test('monthly budget excludes textbook parsing and limits to requested month', (
   assert.equal(t.books.length, 1);
   assert.equal(t.day.length, 1);
 });
+
+test('recording evidence tolerates timestamp formats without inventing time or speakers', () => {
+  const part = env.normalizeRecordingPart(
+    {
+      transcript: [
+        { role: '老师', text: 'Hello', seconds: 0 },
+        { speaker: '学生', utterance: 'Hi', timestamp: '01:23.50' },
+        { 说话人: '老师', 原话: 'How?', 时间: '00:02:03' },
+        { text: 'Next', seconds: '12.25秒' },
+        { text: 'Bye', seconds: 211 },
+        'No speaker',
+      ],
+      observation: { vocabulary: ['hello'] },
+      inference: ['A', 'B'],
+    },
+    210,
+  );
+  assert.deepEqual(
+    Array.from(part.transcript, (t) => t.seconds),
+    [0, 83.5, 123, 12.25, null, null],
+  );
+  assert.equal(part.transcript[1].role, '学生');
+  assert.equal(part.transcript[5].role, '未知');
+  assert.match(part.observation, /hello/);
+  assert.equal(part.inference, 'A\nB');
+  for (const invalid of [
+    -1,
+    false,
+    null,
+    '',
+    '1:70',
+    '12:90:00',
+    '2-3',
+    '3000ms',
+    {},
+    Infinity,
+  ])
+    assert.equal(env.clipSeconds(invalid, 210), null);
+});
+test('recording evidence rejects broken rows, allows explained silence and separates missing inference', () => {
+  for (const invalid of [
+    {},
+    { transcript: [] },
+    { transcript: [null] },
+    { transcript: ['Hello', { text: ' ' }] },
+    { transcript: [{}], observation: 'Test' },
+    { transcript: [], observation: {} },
+  ])
+    assert.throws(() => env.normalizeRecordingPart(invalid, 10));
+  assert.equal(
+    env.normalizeRecordingPart(
+      { transcript: [], observation: '只有背景音' },
+      10,
+    ).transcript.length,
+    0,
+  );
+  const part = env.normalizeRecordingPart({ 转写: 'Hello' }, 10);
+  assert.equal(part.transcript[0].text, 'Hello');
+  assert.match(part.observation, /未知/);
+  assert.match(part.inference, /未知/);
+});

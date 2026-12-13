@@ -87,6 +87,80 @@ function check(ok, message) {
   if (!ok) throw Error(message);
 }
 const filled = (v) => typeof v === 'string' && !!v.trim();
+// Audio timestamps are relative to the submitted clip. Never infer offsets,
+// clamp an invented position, or turn an unknown value into zero.
+function clipSeconds(raw, duration) {
+  let value = raw;
+  if (typeof raw === 'string') {
+    const stamp = raw.trim();
+    const clock = /^(?:(\d+):)?(\d{1,2}):([0-5]\d(?:\.\d+)?)$/.exec(stamp);
+    if (clock && (!clock[1] || Number(clock[2]) < 60))
+      value =
+        Number(clock[1] || 0) * 3600 + Number(clock[2]) * 60 + Number(clock[3]);
+    else {
+      const numeric = /^(\d+(?:\.\d+)?)\s*(?:s|秒)?$/i.exec(stamp);
+      if (!numeric) return null;
+      value = Number(numeric[1]);
+    }
+  }
+  return Number.isFinite(value) && value >= 0 && value <= duration
+    ? value
+    : null;
+}
+function evidenceText(value) {
+  if (filled(value)) return value.trim();
+  if (!value || typeof value !== 'object') return '';
+  if (Array.isArray(value) && value.every(filled)) return value.join('\n');
+  // Keep labels attached to structured observations instead of coercing objects.
+  const hasText = (item, depth) =>
+    filled(item) ||
+    (depth > 0 &&
+      item &&
+      typeof item === 'object' &&
+      Object.values(item).some((v) => hasText(v, depth - 1)));
+  return hasText(value, 5) ? JSON.stringify(value) : '';
+}
+function normalizeRecordingPart(v, duration) {
+  const source = v.transcript ?? v.transcription ?? v.转写 ?? v.逐句转写;
+  const rows = filled(source) ? [source] : source;
+  check(Array.isArray(rows), '缺少逐句转写列表');
+  const transcript = rows.map((row, index) => {
+    const text =
+      typeof row === 'string'
+        ? row
+        : (row?.text ??
+          row?.utterance ??
+          row?.content ??
+          row?.原话 ??
+          row?.文本);
+    check(filled(text), '转写第 ' + (index + 1) + ' 句缺少原话');
+    const role = row.role ?? row.speaker ?? row.角色 ?? row.说话人;
+    const time =
+      row.seconds !== undefined
+        ? row.seconds
+        : (row.timestamp ??
+          row.start ??
+          row.start_time ??
+          row.时间 ??
+          row.秒数);
+    return {
+      role: filled(role) ? role.trim() : '未知',
+      text: text.trim(),
+      seconds: clipSeconds(time, duration),
+    };
+  });
+  const observation = evidenceText(
+    v.observation ?? v.observations ?? v.观察 ?? v.课堂观察,
+  );
+  check(transcript.length || observation, '空转写没有提供可核对的观察或原因');
+  return {
+    transcript,
+    observation: observation || '未知（本段仅提供了转写）',
+    inference:
+      evidenceText(v.inference ?? v.inferences ?? v.推测) ||
+      '未知（未提供推测）',
+  };
+}
 const listKeys = [
   'learningObjectives',
   'sourceReferences',

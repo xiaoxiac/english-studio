@@ -448,66 +448,71 @@ const reportFields = [
 ];
 const evidenceRules =
   '以实际录音证据为准，观察与推测分开。不得虚构说话人、原话、时间、发音问题或教材。无法确认写未知并说明原因，提示后答对不算掌握。';
+async function analyzePart(hash, model, part, signal) {
+  const id = [hash, model, part.start, part.end].join(':');
+  const cached = await get('analysis', id);
+  if (cached) return cached;
+  const duration = part.end - part.start;
+  const data = (await dataURL(await part.get())).split(',')[1];
+  const { value } = await provider.chat({
+    task: '转写与录音分析',
+    model,
+    signal,
+    seconds: duration,
+    media: [
+      {
+        type: 'input_audio',
+        input_audio: { data: 'data:;base64,' + data, format: part.format },
+      },
+    ],
+    prompt:
+      evidenceRules +
+      '请分角色逐句转写本段课堂原话并分析。只用本段相对秒数，范围 0 到 ' +
+      duration.toFixed(3) +
+      '。seconds 只能是数字或 null，不确定时用 null。role 填老师、学生或未知。无可辨语音时 transcript 用空数组并在 observation 说明原因。' +
+      '观察和推测分别写成简短字符串，不要按项目拆成字段。关注 ' +
+      reportFields.join('、') +
+      '。只输出一个 JSON 对象，严格使用以下键名 {"transcript":[{"role":"未知","seconds":null,"text":"原话"}],"observation":"有时间证据的课堂事实","inference":"推测和不确定性"}',
+    validate: (v) => normalizeRecordingPart(v, duration),
+  });
+  const row = {
+    id,
+    model,
+    start: part.start,
+    end: part.end,
+    transcript: value.transcript.map((t) => ({
+      role: t.role,
+      text: t.text,
+      seconds: t.seconds == null ? null : t.seconds + part.start,
+    })),
+    observation: value.observation,
+    inference: value.inference,
+  };
+  await put('analysis', row);
+  return row;
+}
 async function analyzeParts(hash, model, parts, signal) {
   const results = [];
   for (const [i, part] of parts.entries()) {
     signal.throwIfAborted();
-    $('progress').textContent = model + ' · ' + (i + 1) + ' / ' + parts.length;
-    const id = [hash, model, part.start, part.end].join(':');
-    let row = await get('analysis', id);
-    if (!row) {
-      const data = (await dataURL(await part.get())).split(',')[1];
-      const { value } = await provider.chat({
-        task: '转写与录音分析',
-        model,
-        signal,
-        seconds: part.end - part.start,
-        media: [
-          {
-            type: 'input_audio',
-            input_audio: { data: 'data:;base64,' + data, format: part.format },
-          },
-        ],
-        prompt:
-          evidenceRules +
-          '请分角色逐句转写本段课堂原话并分析。使用片段相对秒，无法确认时间用 null。分析应覆盖 ' +
-          reportFields.join('、') +
-          '。只输出 JSON {"transcript":[{"role":"老师/学生/未知","seconds":null,"text":"原话"}],"observation":"有时间证据的课堂事实","inference":"推测和不确定性"}',
-        validate: (v) => {
-          check(
-            Array.isArray(v.transcript) &&
-              v.transcript.every(
-                (t) =>
-                  filled(t?.role) &&
-                  filled(t.text) &&
-                  (t.seconds === null ||
-                    (Number.isFinite(t.seconds) &&
-                      t.seconds >= 0 &&
-                      t.seconds <= part.end - part.start)),
-              ) &&
-              filled(v.observation) &&
-              typeof v.inference === 'string',
-            '录音分析结构无效',
-          );
-          return v;
-        },
-      });
-      row = {
-        id,
-        model,
-        start: part.start,
-        end: part.end,
-        transcript: value.transcript.map((t) => ({
-          role: t.role,
-          text: t.text,
-          seconds: t.seconds == null ? null : t.seconds + part.start,
-        })),
-        observation: value.observation,
-        inference: value.inference,
-      };
-      await put('analysis', row);
+    const position = model + ' · 第 ' + (i + 1) + ' / ' + parts.length + ' 段';
+    $('progress').textContent = position;
+    $('recordStatus').textContent =
+      position + ' · 已完成 ' + results.length + ' 段';
+    try {
+      results.push(await analyzePart(hash, model, part, signal));
+    } catch (error) {
+      const reason =
+        error.name === 'AbortError' ? '已取消' : safeMessage(error.message);
+      $('recordStatus').textContent =
+        position +
+        ' · ' +
+        reason +
+        '。已完成 ' +
+        results.length +
+        ' 段。用本机相同文件和模型重试会跳过已保存的分段。';
+      throw error;
     }
-    results.push(row);
   }
   return results;
 }
@@ -538,6 +543,8 @@ on('analyze', () =>
       opts = values('audioOptions'),
       v = values('classForm');
     check(file && opts.consent, '请选择录音并确认授权');
+    $('classResult').textContent = '';
+    $('recordStatus').textContent = '识别录音…';
     $('progress').textContent = '识别录音…';
     const hash = await digest(await file.arrayBuffer()),
       id = 'class:' + hash;
@@ -556,6 +563,7 @@ on('analyze', () =>
         await refresh();
       }
       $('classResult').textContent = old.content;
+      $('recordStatus').textContent = '已加载历史分析';
       notify('已加载历史分析');
       return;
     }
@@ -584,6 +592,8 @@ on('analyze', () =>
         (a) => a.model + '\n' + a.segments.map((s) => s.observation).join('\n'),
       )
       .join('\n\n');
+    $('recordStatus').textContent =
+      '所有分段已保存。若综合报告生成失败，用相同文件和模型重试即可复用转写。';
     $('progress').textContent = '正在综合教学分析…';
     const ctx = buildContext(state, {
       date: v.date || today(),
@@ -595,7 +605,7 @@ on('analyze', () =>
       signal,
       prompt:
         evidenceRules +
-        '结合教材与历史生成中文报告。转写时间是全局秒，观察时间需加片段起点。去除重叠重复，不假定各段角色编号一致。多模型时比较证据差异。只输出 JSON，所有值用字符串。\n' +
+        '结合教材与历史生成中文报告。转写时间是全局秒，null 表示时间未知，禁止据此推定具体时间。观察时间需加片段起点。去除重叠重复，不假定各段角色编号一致。多模型时比较证据差异。只输出 JSON，所有值用字符串。\n' +
         stringify({
           ...Object.fromEntries(reportFields.map((k) => [k, '分析'])),
           suggestion: '长期档案更新建议',
@@ -603,12 +613,12 @@ on('analyze', () =>
         '\n' +
         stringify({ v, ctx, analyses }),
       validate: (r) => {
-        check(
-          reportFields.every((k) => filled(r[k])) &&
-            typeof r.suggestion === 'string',
-          '报告缺少字段',
-        );
-        return r;
+        const report = { suggestion: evidenceText(r.suggestion) };
+        for (const field of reportFields) {
+          report[field] = evidenceText(r[field]);
+          check(report[field], '综合报告缺少「' + field + '」');
+        }
+        return report;
       },
     });
     const content =

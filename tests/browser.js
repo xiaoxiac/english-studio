@@ -140,7 +140,8 @@ try {
     pdfCalls = 0,
     synthesisCalls = 0;
   let failAudio = true,
-    failAt = 0;
+    failAt = 0,
+    malformedAt = 0;
   const seriesPrompts = [];
   const wav = await run(() => {
     const bytes = wavChunk(
@@ -199,11 +200,20 @@ try {
       omniCalls++;
       if (failAudio || omniCalls === failAt)
         return route.fulfill({ status: 502, body: 'failed' });
-      value = {
-        transcript: [{ role: 'unknown', seconds: null, text: 'Test' }],
-        observation: 'Observed',
-        inference: 'Unknown',
-      };
+      value =
+        omniCalls === malformedAt
+          ? {
+              transcript: [{ role: '学生', seconds: 1 }],
+              observation: 'no text',
+            }
+          : {
+              transcript: [
+                { speaker: '老师', seconds: '00:00.2', text: 'Test' },
+                { role: '学生', seconds: 900, text: 'Hi' },
+              ],
+              observation: ['Observed'],
+              inference: null,
+            };
     } else if (Array.isArray(content)) {
       pdfCalls++;
       value = {
@@ -223,6 +233,7 @@ try {
       synthesisCalls++;
       value = await run(() => ({
         ...Object.fromEntries(reportFields.map((k) => [k, 'unknown'])),
+        复习: ['Review A', 'Review B'],
         suggestion: 'Review',
       }));
     } else {
@@ -329,8 +340,20 @@ try {
   await wait(() => state.events.some((e) => e.source === 'audio_analysis'));
   await ui('analyze').click();
   await wait(() => $('toast').textContent.includes('已加载历史分析'));
+  assert.match(await ui('classResult').textContent(), /Review A\nReview B/);
   assert.equal(omniCalls, 2);
   assert.equal(synthesisCalls, 1);
+  assert.deepEqual(
+    await run(() =>
+      state.events
+        .find((e) => e.source === 'audio_analysis')
+        .analysis[0].transcript.map((t) => [t.role, t.seconds, t.text]),
+    ),
+    [
+      ['老师', 0.2, 'Test'],
+      ['学生', null, 'Hi'],
+    ],
+  );
   const split = await run(async () => {
     const buf = {
       numberOfChannels: 1,
@@ -372,6 +395,38 @@ try {
   );
   assert.equal(omniCalls, failAt + 1);
   assert.equal(count, 2);
+  const previousCalls = omniCalls;
+  malformedAt = previousCalls + 5;
+  const stopped = await run(async () => {
+    window.nineParts = Array.from({ length: 9 }, (_, index) => ({
+      ...segments[0],
+      start: 207 * index,
+      end: 207 * index + 210,
+    }));
+    window.tryNine = () =>
+      run((signal) =>
+        analyzeParts('nine', 'qwen3.5-omni-plus', nineParts, signal),
+      );
+    return tryNine().then(
+      () => '',
+      () => $('recordStatus').textContent,
+    );
+  });
+  assert.match(stopped, /第 5 \/ 9 段.*第 1 句缺少原话.*已完成 4 段/);
+  assert.equal(omniCalls, previousCalls + 5);
+  const resumed = await run(async () => {
+    const rows = await tryNine();
+    return [
+      rows.length,
+      rows[4].transcript[0].seconds,
+      rows[4].transcript[1].seconds,
+    ];
+  });
+  assert.deepEqual(resumed, [9, 828.2, null]);
+  assert.equal(omniCalls, previousCalls + 10);
+  console.log(
+    'PASS nine-part Omni analysis, precise validation errors and resume from segment five',
+  );
   const streaming = await run(async () => {
     const blob = wavChunk(
       {
