@@ -56,11 +56,25 @@ async function loadIdentity(clientId) {
 }
 function graphStore(identity, account, signal) {
   let root;
+  const itemIds = new Map();
+  function httpsURL(value) {
+    if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return null;
+    try {
+      const url = new URL(value);
+      return url.username || url.password ? null : url;
+    } catch {
+      return null;
+    }
+  }
   async function graph(path, data, method = data ? 'PUT' : 'GET') {
     signal.throwIfAborted();
-    const url = new URL(path.startsWith('/') ? graphBase + path : path);
+    const url = httpsURL(
+      typeof path === 'string' && path.startsWith('/')
+        ? graphBase + path
+        : path,
+    );
     check(
-      url.origin === 'https://graph.microsoft.com',
+      url?.origin === 'https://graph.microsoft.com',
       '无效的 Graph 分页地址',
     );
     const { accessToken } = await identity
@@ -70,6 +84,7 @@ function graphStore(identity, account, signal) {
       });
     const res = await fetch(url, {
       method,
+      cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
       signal,
@@ -96,22 +111,38 @@ function graphStore(identity, account, signal) {
     async list() {
       let path = (await folder()) + '/children?$select=id,name&$top=200';
       const names = [];
+      itemIds.clear();
       while (path) {
         const result = await graph(path);
-        names.push(...result.value.map((item) => item.name));
+        for (const { id, name } of result.value) {
+          names.push(name);
+          if (filled(id)) itemIds.set(name, id);
+        }
         path = result['@odata.nextLink'];
       }
       return names;
     },
     async read(name) {
-      const metadata = await graph(
-        (await folder()) +
-          ':/' +
-          encodeURIComponent(name) +
-          '?$select=id,@microsoft.graph.downloadUrl',
+      // Listings and uploads already give us the item ID. Lazy downloads
+      // may have only a name. Never cache the temporary URL.
+      const byId = (id) => '/me/drive/items/' + encodeURIComponent(id);
+      const id = itemIds.get(name);
+      const path = id
+        ? byId(id)
+        : (await folder()) + ':/' + encodeURIComponent(name);
+      const field = '@microsoft.graph.downloadUrl';
+      const metadata = await graph(path + '?select=id,' + field);
+      let link = httpsURL(metadata?.[field]);
+      if (!link) {
+        // Some responses contain just the ID. Retry once without projection.
+        const fallback = !id && filled(metadata?.id) ? byId(metadata.id) : path;
+        const full = await graph(fallback);
+        link = httpsURL(full?.[field]);
+      }
+      check(
+        link,
+        'OneDrive 未返回有效的文件下载链接。请保留云端文件，稍后重试。',
       );
-      const link = new URL(metadata['@microsoft.graph.downloadUrl']);
-      check(link.protocol === 'https:', '无效的下载地址');
       // This short-lived URL is pre-authorized. Never forward a Graph token.
       const res = await fetch(link, {
         credentials: 'omit',
@@ -130,10 +161,13 @@ function graphStore(identity, account, signal) {
       return graph((await folder()) + ':/' + name, undefined, 'DELETE');
     },
     async write(name, data) {
-      return graph(
+      const item = await graph(
         (await folder()) + ':/' + encodeURIComponent(name) + ':/content',
         data,
       );
+      if (filled(item?.id)) itemIds.set(name, item.id);
+      else itemIds.delete(name);
+      return item;
     },
   };
 }
@@ -330,7 +364,7 @@ async function connectFamily(store, header, id) {
     raw?.fill(0);
   }
 }
-on('cloudUnlock', async () => {
+async function connectCloud() {
   ensureUnlocked();
   check(!cloud.session, '已连接，请使用立即同步');
   const controller = new AbortController();
@@ -382,6 +416,15 @@ on('cloudUnlock', async () => {
   cloud.options = options;
   cloud.session = { key, id, controller };
   await syncNow();
+}
+on('cloudUnlock', async () => {
+  try {
+    await connectCloud();
+  } catch (error) {
+    const message = cloudMessage(error);
+    cloudStatus(message);
+    notify(message);
+  }
 });
 on('cloudNow', () => syncNow());
 on('cloudStop', async () => {

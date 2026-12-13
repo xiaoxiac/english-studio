@@ -23,13 +23,16 @@ async function device(protectedDB = false) {
   await setupLocal(page);
   await setKey(page, protectedDB ? phoneKey : pcKey);
 
-  if (!drive.size) {
+  if (protectedDB) {
     // Keep the transport test fully local, including the pre-authorized download.
     const result = await page.evaluate(async () => {
       const original = window.fetch;
       const requests = [];
       const base = 'https://graph.microsoft.com/v1.0/me/drive';
       const download = 'https://media.example.test/temp';
+      const field = '@microsoft.graph.downloadUrl';
+      let next = base + '/next';
+      let fallbackURL = download;
       window.fetch = async (url, init) => {
         const href = String(url);
         requests.push([href, init.method, init.headers?.Authorization]);
@@ -38,13 +41,21 @@ async function device(protectedDB = false) {
           return Response.json({ id: 'root-id' });
         if (href.includes('/children?'))
           return Response.json({
-            value: [{ name: 'one' }],
-            '@odata.nextLink': base + '/next',
+            value: [{ name: 'one', id: 'file-one' }],
+            '@odata.nextLink': next,
           });
         if (href === base + '/next')
           return Response.json({ value: [{ name: 'two' }] });
-        if (href.includes('downloadUrl'))
-          return Response.json({ '@microsoft.graph.downloadUrl': download });
+        const select = '?select=id,' + field;
+        if (href === base + '/items/file-one' + select)
+          return Response.json({ [field]: download });
+        if (
+          href === base + '/items/test-file' + select ||
+          href === base + '/items/root-id:/lazy.bin' + select
+        )
+          return Response.json({ id: 'test-file' });
+        if (href === base + '/items/test-file')
+          return Response.json({ [field]: fallbackURL });
         if (init.method === 'PUT') return Response.json({ id: 'test-file' });
         throw Error('Unexpected Graph request');
       };
@@ -58,26 +69,51 @@ async function device(protectedDB = false) {
         );
         const names = await store.list();
         await store.write('test.bin', new Blob(['fixture']));
-        const body = await (await store.read('test.bin')).text();
-        return { names, body, requests };
+        const bodies = [];
+        for (const name of ['test.bin', 'one', 'lazy.bin'])
+          bodies.push(await (await store.read(name)).text());
+        const failures = [];
+        for (fallbackURL of [
+          undefined,
+          'https://',
+          'http://unsafe.test',
+          'https://user@unsafe.test/',
+        ]) {
+          failures.push(
+            await store.read('test.bin').then(
+              () => '',
+              (e) => e.message,
+            ),
+          );
+        }
+        next = 'https://unsafe.test/next';
+        const paging = await store.list().then(
+          () => '',
+          (e) => e.message,
+        );
+        return { names, bodies, failures, paging, requests, download };
       } finally {
         window.fetch = original;
       }
     });
     assert.deepEqual(result.names, ['one', 'two']);
-    assert.equal(result.body, 'fixture');
+    assert.deepEqual(result.bodies, ['fixture', 'fixture', 'fixture']);
+    for (const message of result.failures)
+      assert.match(message, /^OneDrive 未返回有效的文件下载链接/);
+    assert.match(result.paging, /无效的 Graph 分页地址/);
     assert.match(
       result.requests.find((r) => r[1] === 'PUT')[0],
       /root-id:\/test\.bin:\/content$/,
     );
-    assert.ok(
-      result.requests
-        .slice(0, -1)
-        .every((r) => r[2] === 'Bearer fixture-token'),
-    );
-    assert.ok(!result.requests.at(-1)[2]);
+    for (const [href, , auth] of result.requests) {
+      if (href === result.download) assert.ok(!auth);
+      else {
+        assert.equal(new URL(href).origin, 'https://graph.microsoft.com');
+        assert.equal(auth, 'Bearer fixture-token');
+      }
+    }
     console.log(
-      'PASS simulated Graph pagination, PUT path and download token isolation',
+      'PASS Graph ID and path downloads, missing/invalid link recovery, pagination and token isolation',
     );
   }
   await page.evaluate(async (id) => {
@@ -142,7 +178,31 @@ try {
     $('cloudPDF').checked = true;
     await refresh();
   });
+  // Simulate a failed verification after a successful first vault upload.
+  await phone.evaluate(() => {
+    const read = testDrive.read;
+    testDrive.read = async () => {
+      testDrive.read = read;
+      throw Error('OneDrive 未返回有效的文件下载链接');
+    };
+  });
+  assert.match(await unlock(phone), /未返回有效的文件下载链接/);
+  assert.equal(
+    await phone.evaluate(
+      async () => !!cloud.session || !!(await get('syncLocal', 'connection')),
+    ),
+    false,
+  );
+  assert.equal(drive.size, 1);
+  const [vault, originalHeader] = [...drive][0];
+  assert.match(vault, /^vault-/);
   assert.match(await unlock(phone), /已同步/);
+  assert.deepEqual(
+    [...drive.keys()].filter((name) => name.startsWith('vault-')),
+    [vault],
+  );
+  assert.deepEqual(drive.get(vault), originalHeader);
+  console.log('PASS connection retry reuses uploaded family vault');
   assert.equal(
     await phone.evaluate(async () => {
       const c = await get('syncLocal', 'connection');
