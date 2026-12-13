@@ -24,6 +24,58 @@ async function device(protectedDB = false) {
   await setKey(page, protectedDB ? phoneKey : pcKey);
 
   if (protectedDB) {
+    // Exercise real browser CSP and CORS. Mock only at the network boundary.
+    const endpoint = 'https://my.microsoftpersonalcontent.com/personal/fixture';
+    const observed = [];
+    await page.route(endpoint, async (route) => {
+      const headers = await route.request().allHeaders();
+      observed.push([headers.authorization, headers.cookie, headers.referer]);
+      if (observed.length === 2) return route.abort('failed');
+      await route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        body: 'fixture',
+      });
+    });
+    const transport = await page.evaluate(async (endpoint) => {
+      const original = window.fetch;
+      const graph = 'https://graph.microsoft.com/';
+      window.fetch = async (url, init) => {
+        if (String(url).startsWith(graph))
+          return Response.json({
+            id: 'test-file',
+            '@microsoft.graph.downloadUrl': endpoint,
+          });
+        if (String(url) === endpoint) return original(url, init);
+        throw Error('Unexpected test request');
+      };
+      try {
+        const store = graphStore(
+          {
+            acquireTokenSilent: async () => ({ accessToken: 'fixture-token' }),
+          },
+          {},
+          new AbortController().signal,
+        );
+        const text = await (await store.read('vault-test.json')).text();
+        const failure = await store
+          .read('vault-test.json')
+          .then(() => '', cloudMessage);
+        return { text, failure };
+      } finally {
+        window.fetch = original;
+      }
+    }, endpoint);
+    await page.unroute(endpoint);
+    assert.equal(transport.text, 'fixture');
+    assert.match(transport.failure, /^OneDrive 下载家庭密钥文件失败/);
+    assert.doesNotMatch(transport.failure, /https:|fixture|vault-test/);
+    assert.equal(observed.length, 2);
+    for (const headers of observed)
+      assert.deepEqual(headers, [undefined, undefined, undefined]);
+    console.log(
+      'PASS OneDrive Personal download through browser CSP without credentials',
+    );
+
     // Keep the transport test fully local, including the pre-authorized download.
     const result = await page.evaluate(async () => {
       const original = window.fetch;

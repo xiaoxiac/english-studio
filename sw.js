@@ -1,5 +1,5 @@
 const prefix = 'english-studio-' + self.registration.scope;
-const version = prefix + 'v7.1';
+const version = prefix + 'v7.2';
 const assets = [
   './',
   'index.html',
@@ -31,7 +31,13 @@ const assets = [
 ];
 const urls = assets.map((path) => new URL(path, self.location.href).href);
 self.addEventListener('install', (e) =>
-  e.waitUntil(caches.open(version).then((c) => c.addAll(assets))),
+  e.waitUntil(
+    caches
+      .open(version)
+      .then((c) =>
+        c.addAll(urls.map((url) => new Request(url, { cache: 'no-cache' }))),
+      ),
+  ),
 );
 self.addEventListener('activate', (e) =>
   e.waitUntil(
@@ -56,7 +62,10 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.open(version).then(async (cache) => {
       try {
-        const res = await fetch(e.request);
+        // Revalidate the HTML (including CSP) and scripts even within Pages' HTTP cache lifetime.
+        const res = await fetch(e.request, {
+          cache: e.request.cache === 'default' ? 'no-cache' : e.request.cache,
+        });
         if (res.ok) await cache.put(e.request, res.clone());
         return res;
       } catch {

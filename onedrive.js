@@ -10,6 +10,9 @@ const cloud = {
   controller: null,
 };
 let cloudTimer;
+$('cloudPanel')
+  .querySelector('h2')
+  .append(el('small', ' · v7.2', 'muted'));
 function cloudStatus(text) {
   text = safeMessage(text);
   $('cloudInfo').textContent = text;
@@ -20,7 +23,7 @@ function cloudMessage(error) {
   if (error.name === 'AbortError') return '同步已停止';
   if (error.name === 'OperationError') return '云端文件解密失败，已暂停同步';
   if (error instanceof TypeError)
-    return '连接失败，数据仍在本机。请检查网络后重试';
+    return '同步处理失败，已暂停。请保留本机和云端文件。';
   return error.errorCode
     ? 'Microsoft 授权失败，请重新登录（' + error.errorCode + '）'
     : error.message;
@@ -66,6 +69,39 @@ function graphStore(identity, account, signal) {
       return null;
     }
   }
+  // Keep request errors separate from local processing and decryption errors.
+  // Never expose a signed URL, token or response body in the status message.
+  async function transfer(url, label, graphOptions = null) {
+    try {
+      const res = await fetch(url, {
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        signal,
+        ...graphOptions,
+      });
+      if (!res.ok) {
+        const advice =
+          res.status === 401 || res.status === 403
+            ? '请核对账号和授权后重试'
+            : res.status === 507
+              ? '请检查 OneDrive 剩余容量'
+              : '请稍后重试';
+        throw Error(label + '失败（HTTP ' + res.status + '），' + advice);
+      }
+      if (res.status === 204) return null;
+      return graphOptions ? await res.json() : await res.blob();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof TypeError)
+        throw Error(
+          label + '失败，请检查网络或浏览器拦截设置。请保留云端文件。',
+        );
+      if (error instanceof SyntaxError)
+        throw Error(label + '返回的数据格式异常');
+      throw error;
+    }
+  }
   async function graph(path, data, method = data ? 'PUT' : 'GET') {
     signal.throwIfAborted();
     const url = httpsURL(
@@ -82,25 +118,22 @@ function graphStore(identity, account, signal) {
       .catch(() => {
         throw Error('OneDrive 登录已过期，请重新登录');
       });
-    const res = await fetch(url, {
+    let label = 'OneDrive 获取下载链接';
+    if (method === 'PUT') label = 'OneDrive 上传文件';
+    else if (method === 'DELETE') label = 'OneDrive 清理配对文件';
+    else if (url.pathname.endsWith('/children'))
+      label = 'OneDrive 获取文件列表';
+    else if (url.pathname.endsWith('/approot'))
+      label = 'OneDrive 打开应用文件夹';
+    return transfer(url, label, {
       method,
-      cache: 'no-store',
-      credentials: 'omit',
       redirect: 'error',
-      signal,
       headers: {
         Authorization: 'Bearer ' + accessToken,
         ...(data ? { 'Content-Type': 'application/octet-stream' } : {}),
       },
       body: data,
     });
-    check(
-      res.ok,
-      'OneDrive 请求失败 HTTP ' +
-        res.status +
-        '，请核对个人账号、授权及剩余容量',
-    );
-    return res.status === 204 ? null : res.json();
   }
   async function folder() {
     if (!root)
@@ -144,14 +177,12 @@ function graphStore(identity, account, signal) {
         'OneDrive 未返回有效的文件下载链接。请保留云端文件，稍后重试。',
       );
       // This short-lived URL is pre-authorized. Never forward a Graph token.
-      const res = await fetch(link, {
-        credentials: 'omit',
-        cache: 'no-store',
-        referrerPolicy: 'no-referrer',
-        signal,
-      });
-      check(res.ok, 'OneDrive 下载失败，请稍后重试');
-      return res.blob();
+      return transfer(
+        link,
+        /^(vault|family)-/.test(name)
+          ? 'OneDrive 下载家庭密钥文件'
+          : 'OneDrive 下载同步文件',
+      );
     },
     async removePair(name) {
       check(
@@ -382,12 +413,16 @@ async function connectCloud() {
   const options = cloudOptions();
   if (
     !confirm(
-      '确认在 ' +
+      '将本机与以下 OneDrive 账号双向同步吗？\n' +
         cloud.account.username +
-        ' 与本设备之间双向同步学习数据和收藏音频？' +
-        (options.pdf ? '包括教材 PDF 和图片。' : '') +
-        (options.audio ? '包括普通训练音频。' : '') +
-        '请先另存本地备份。',
+        '\n\n' +
+        (headers.length
+          ? '将读取已有家庭密钥文件，验证通过后同步。'
+          : '将创建并验证家庭密钥文件，然后同步。') +
+        '\n同步范围包括学习数据和收藏音频' +
+        (options.pdf ? '、教材 PDF 和图片' : '') +
+        (options.audio ? '、未收藏的训练音频' : '') +
+        '。\n\n建议先备份。点“取消”可返回设置，暂不连接。',
     )
   )
     return;
