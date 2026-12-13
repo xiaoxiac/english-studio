@@ -1,0 +1,487 @@
+'use strict';
+const cloudScopes = ['Files.ReadWrite.AppFolder'];
+const graphBase = 'https://graph.microsoft.com/v1.0';
+const redirectURL = location.origin + location.pathname;
+const cloud = {
+  decisions: new Map(),
+  session: null,
+  identity: null,
+  account: null,
+  controller: null,
+};
+let cloudTimer;
+function cloudStatus(text) {
+  text = safeMessage(text);
+  $('cloudInfo').textContent = text;
+  $('syncStatus').textContent =
+    text.length > 27 ? text.slice(0, 26) + '…' : text;
+}
+function cloudMessage(error) {
+  if (error.name === 'AbortError') return '同步已停止';
+  if (error.name === 'OperationError') return '云端文件解密失败，已暂停同步';
+  if (error instanceof TypeError)
+    return '连接失败，数据仍在本机。请检查网络后重试';
+  return error.errorCode
+    ? 'Microsoft 授权失败，请重新登录（' + error.errorCode + '）'
+    : error.message;
+}
+async function loadIdentity(clientId) {
+  check(
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientId),
+    '请填写 Entra 应用客户端 ID',
+  );
+  check(
+    isSecureContext && location.protocol !== 'file:',
+    '请从 HTTPS 站点或本机预览页登录',
+  );
+  if (!window.msal)
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'vendor/msal-browser.min.js';
+      script.onload = resolve;
+      script.onerror = () => reject(Error('登录组件加载失败'));
+      document.head.append(script);
+    });
+  const identity = new msal.PublicClientApplication({
+    auth: {
+      clientId,
+      authority: 'https://login.microsoftonline.com/consumers',
+      redirectUri: redirectURL,
+      navigateToLoginRequestUrl: false,
+    },
+    cache: { cacheLocation: 'localStorage' },
+  });
+  await identity.initialize();
+  return identity;
+}
+function graphStore(identity, account, signal) {
+  let root;
+  async function graph(path, data, method = data ? 'PUT' : 'GET') {
+    signal.throwIfAborted();
+    const url = new URL(path.startsWith('/') ? graphBase + path : path);
+    check(
+      url.origin === 'https://graph.microsoft.com',
+      '无效的 Graph 分页地址',
+    );
+    const { accessToken } = await identity
+      .acquireTokenSilent({ account, scopes: cloudScopes })
+      .catch(() => {
+        throw Error('OneDrive 登录已过期，请重新登录');
+      });
+    const res = await fetch(url, {
+      method,
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        ...(data ? { 'Content-Type': 'application/octet-stream' } : {}),
+      },
+      body: data,
+    });
+    check(
+      res.ok,
+      'OneDrive 请求失败 HTTP ' +
+        res.status +
+        '，请核对个人账号、授权及剩余容量',
+    );
+    return res.status === 204 ? null : res.json();
+  }
+  async function folder() {
+    if (!root)
+      root = encodeURIComponent((await graph('/me/drive/special/approot')).id);
+    return '/me/drive/items/' + root;
+  }
+  return {
+    async list() {
+      let path = (await folder()) + '/children?$select=id,name&$top=200';
+      const names = [];
+      while (path) {
+        const result = await graph(path);
+        names.push(...result.value.map((item) => item.name));
+        path = result['@odata.nextLink'];
+      }
+      return names;
+    },
+    async read(name) {
+      const metadata = await graph(
+        (await folder()) +
+          ':/' +
+          encodeURIComponent(name) +
+          '?$select=id,@microsoft.graph.downloadUrl',
+      );
+      const link = new URL(metadata['@microsoft.graph.downloadUrl']);
+      check(link.protocol === 'https:', '无效的下载地址');
+      // This short-lived URL is pre-authorized. Never forward a Graph token.
+      const res = await fetch(link, {
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        signal,
+      });
+      check(res.ok, 'OneDrive 下载失败，请稍后重试');
+      return res.blob();
+    },
+    async removePair(name) {
+      check(
+        /^pair-(request|reply)-[a-f0-9]{64}\.bin$/.test(name),
+        '无效的配对文件',
+      );
+      return graph((await folder()) + ':/' + name, undefined, 'DELETE');
+    },
+    async write(name, data) {
+      return graph(
+        (await folder()) + ':/' + encodeURIComponent(name) + ':/content',
+        data,
+      );
+    },
+  };
+}
+function connectedStore(signal) {
+  check(cloud.account && cloud.identity, '请先登录 Microsoft 个人账号');
+  return graphStore(cloud.identity, cloud.account, signal);
+}
+function showIssues(issues) {
+  $('cloudIssues').replaceChildren();
+  for (const { table, choices, fingerprint } of issues) {
+    const box = el('details');
+    box.open = true;
+    box.append(el('summary', '版本冲突 · ' + table));
+    choices.forEach((choice, i) => {
+      const pre = el('pre', choice ? stringify(choice) : '已删除');
+      box.append(
+        pre,
+        action('采用版本 ' + (i + 1), async () => {
+          if (!confirm('确认采用此版本并同步到其他设备？')) return;
+          cloud.decisions.set(fingerprint, i);
+          await syncNow();
+        }),
+      );
+    });
+    $('cloudIssues').append(box);
+  }
+}
+function queueSync(delay = 4000) {
+  if (!cloud.session) return;
+  clearTimeout(cloudTimer);
+  if (!navigator.onLine) {
+    cloudStatus('离线 · 联网后同步');
+    return;
+  }
+  cloudTimer = setTimeout(() => syncNow(false), delay);
+}
+async function syncNow(manual = true) {
+  if (!cloud.session) {
+    if (manual) notify('请先连接并解锁 OneDrive');
+    return;
+  }
+  if (cloud.controller || tasks.size || document.hidden) {
+    if (manual) notify('等待当前任务完成后同步');
+    queueSync();
+    return;
+  }
+  clearTimeout(cloudTimer);
+  const controller = (cloud.controller = new AbortController());
+  const signal = controller.signal;
+  const activeSession = cloud.session;
+  cloudStatus('正在同步…');
+  try {
+    const sync = () =>
+      syncRecords(
+        connectedStore(signal),
+        activeSession,
+        cloud.options,
+        signal,
+        cloud.decisions,
+      );
+    const result = await (navigator.locks
+      ? navigator.locks.request('studio-cloud', { signal }, sync)
+      : sync());
+    signal.throwIfAborted();
+    const { writes, changes, issues } = result;
+    cloud.decisions.clear();
+    showIssues(issues);
+    if (writes.length) {
+      await refresh();
+      await renderUsage();
+      if (writes.some((w) => w.table === 'lessons')) {
+        const latest = state.lessons
+          .filter((l) => l.batch)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+        if (latest) displayBatch(latest.batch.id);
+      }
+      if (writes.some((w) => w.table === 'profile') && !cloud.profileDirty)
+        profileUI();
+      if (
+        writes.some((w) => w.table === 'textbooks' || w.table === 'files') &&
+        !cloud.bookDirty
+      ) {
+        if (!$('bookId').value && $('bookId').options.length > 1)
+          $('bookId').selectedIndex = 1;
+        await selectBook();
+      }
+    }
+    const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
+    const summary =
+      stamp +
+      ' ↑ ' +
+      changes.length +
+      ' ↓ ' +
+      writes.length +
+      ' 冲突 ' +
+      issues.length;
+    $('cloudLog').textContent = [
+      summary,
+      ...$('cloudLog').textContent.split('\n'),
+    ]
+      .slice(0, 30)
+      .join('\n');
+    localStorage.setItem('studio.cloudLog', $('cloudLog').textContent);
+    cloudStatus(
+      issues.length
+        ? '待处理冲突 ' + issues.length + ' 条，请到设置选择版本'
+        : '已同步 · ' + stamp,
+    );
+  } catch (e) {
+    if (!signal.aborted) cloudStatus(cloudMessage(e));
+    if (e.message.includes('同步期间')) queueSync();
+  } finally {
+    cloud.controller = null;
+  }
+}
+async function localAttachment(
+  table,
+  id,
+  signal = cloud.session?.controller.signal,
+) {
+  const local = await get(table, id);
+  if (local?.blob) return local;
+  if (!cloud.session || !navigator.onLine) return null;
+  return downloadAsset(
+    connectedStore(signal),
+    cloud.session,
+    table,
+    id,
+    signal,
+  );
+}
+function cloudOptions() {
+  return { pdf: $('cloudPDF').checked, audio: $('cloudAudio').checked };
+}
+on('cloudLogin', () => loginCloud($('cloudClient').value.trim()));
+async function loginCloud(id) {
+  check(!cloud.controller, '请等待同步完成后再登录');
+  check(
+    !cloud.session || id === localStorage.getItem('studio.cloudClient'),
+    '更换应用前请先停止当前同步',
+  );
+  const identity = await loadIdentity(id);
+  localStorage.setItem('studio.cloudClient', id);
+  await identity.loginRedirect({
+    scopes: cloudScopes,
+    prompt: 'select_account',
+  });
+}
+// Only a family-wrapped cloud key is accepted. No personal credential goes to Graph.
+async function connectFamily(store, header, id) {
+  ensureUnlocked();
+  const wrapping = localKeys.sync,
+    context = 'studio/family/sync/' + id;
+  let raw;
+  try {
+    if (header) {
+      check(
+        header.id === id &&
+          header.version === 2 &&
+          typeof header.wrap === 'string',
+        '云端缺少家庭密钥，请先在原设备备份。',
+      );
+      raw = new Uint8Array(await unwrapLocal(wrapping, context, header.wrap));
+      check(raw.length === 32, '云端密钥异常');
+    } else {
+      raw = randomBytes(32);
+      const next = {
+        version: 2,
+        id,
+        wrap: await wrapLocal(wrapping, context, raw),
+      };
+      const test = await unwrapLocal(wrapping, context, next.wrap);
+      try {
+        sameMaster(raw, test);
+      } finally {
+        new Uint8Array(test).fill(0);
+      }
+      const path = 'vault-' + id + '.json';
+      check(
+        !(await store.list()).some((n) => n.startsWith('vault-')),
+        '另一台设备已连接，请重新检查并连接',
+      );
+      ensureUnlocked();
+      await store.write(path, new Blob([JSON.stringify(next)]));
+      const saved = JSON.parse(await (await store.read(path)).text());
+      check(
+        saved.id === id && saved.version === 2 && saved.wrap === next.wrap,
+        '请核对家庭密钥文件后重试',
+      );
+    }
+    ensureUnlocked();
+    return { key: await openDataKey(raw), protectedKey: encodeSmall(raw) };
+  } finally {
+    raw?.fill(0);
+  }
+}
+on('cloudUnlock', async () => {
+  ensureUnlocked();
+  check(!cloud.session, '已连接，请使用立即同步');
+  const controller = new AbortController();
+  const store = connectedStore(controller.signal);
+  const names = await store.list();
+  const headers = names.filter((n) => /^vault-[a-f0-9-]+\.json$/.test(n));
+  check(headers.length <= 1, '发现多个密钥文件，请核对云端文件夹，已暂停同步');
+  const old = await get('syncLocal', 'connection');
+  if (old)
+    check(
+      headers.includes('vault-' + old.vault + '.json') &&
+        old.account === cloud.account.homeAccountId,
+      '与上次的账号或密钥文件不一致，请先停止旧连接',
+    );
+  const options = cloudOptions();
+  if (
+    !confirm(
+      '确认在 ' +
+        cloud.account.username +
+        ' 与本设备之间双向同步学习数据和收藏音频？' +
+        (options.pdf ? '包括教材 PDF 和图片。' : '') +
+        (options.audio ? '包括普通训练音频。' : '') +
+        '请先另存本地备份。',
+    )
+  )
+    return;
+  const id = headers.length ? headers[0].slice(6, -5) : uid();
+  if (!headers.length)
+    check(
+      !names.some((n) => /^(change|family|snapshot|asset)-/.test(n)),
+      '云端已有数据但缺少密钥文件，请从回收站恢复',
+    );
+  const path = names.includes('family-' + id + '.json')
+    ? 'family-' + id + '.json'
+    : headers[0];
+  const header = path
+    ? JSON.parse(await (await store.read(path)).text())
+    : null;
+  check(!path || header?.id === id, '云端密钥文件无效');
+  const { key, protectedKey } = await connectFamily(store, header, id);
+  await put('syncLocal', {
+    id: 'connection',
+    vault: id,
+    family: true,
+    account: cloud.account.homeAccountId,
+    options,
+    protectedKey,
+  });
+  cloud.options = options;
+  cloud.session = { key, id, controller };
+  await syncNow();
+});
+on('cloudNow', () => syncNow());
+on('cloudStop', async () => {
+  if (
+    !confirm(
+      '停止本机同步并清除本机登录缓存及解密密钥？学习数据和云端文件将保留。',
+    )
+  )
+    return;
+  clearTimeout(cloudTimer);
+  cloud.controller?.abort();
+  cloud.session?.controller.abort();
+  cloud.session = null;
+  cloud.account = null;
+  cloud.decisions.clear();
+  await removeRecord('syncLocal', 'connection');
+  localStorage.removeItem('studio.cloudClient');
+  $('cloudAccount').textContent = '';
+  showIssues([]);
+  cloudStatus('云同步已停止');
+  if (cloud.identity) await cloud.identity.clearCache();
+});
+for (const id of ['cloudPDF', 'cloudAudio'])
+  on(
+    id,
+    async () => {
+      if (!cloud.session) return;
+      const connection = await get('syncLocal', 'connection');
+      cloud.options = cloudOptions();
+      await put('syncLocal', { ...connection, options: cloud.options });
+      queueSync();
+    },
+    'change',
+  );
+on('offlineAudio', () =>
+  run(async (signal) => {
+    check(cloud.session && navigator.onLine, '请联网并解锁同步');
+    const ids = new Set(
+      state.lessons
+        .filter((l) => l.date >= shift(today(), -30) && l.audioId)
+        .map((l) => l.audioId),
+    );
+    let count = 0;
+    for (const id of ids) {
+      signal.throwIfAborted();
+      $('progress').textContent = '准备离线音频 ' + count + ' / ' + ids.size;
+      if (await localAttachment('mp3', id, signal)) count++;
+    }
+    notify('本机可播放 ' + count + ' / ' + ids.size + ' 份音频');
+  }),
+);
+async function startCloud() {
+  $('redirectURL').textContent = redirectURL;
+  $('cloudLog').textContent = localStorage.getItem('studio.cloudLog') || '';
+  const client = localStorage.getItem('studio.cloudClient');
+  if (!client) return;
+  $('cloudClient').value = client;
+  const identity = (cloud.identity = await loadIdentity(client));
+  const response = await identity.handleRedirectPromise();
+  const connection = localKeys ? await get('syncLocal', 'connection') : null;
+  const account =
+    response?.account ||
+    identity
+      .getAllAccounts()
+      .find((a) => a.homeAccountId === connection?.account) ||
+    identity.getActiveAccount();
+  if (response) view('options');
+  if (!account) {
+    cloudStatus('请重新登录 OneDrive');
+    return;
+  }
+  cloud.account = account;
+  identity.setActiveAccount(account);
+  $('cloudAccount').textContent = account.username;
+  cloudStatus('已登录 · 请连接家庭同步');
+  if (!connection?.family || connection.account !== account.homeAccountId)
+    return;
+  cloud.options = connection.options;
+  $('cloudPDF').checked = !!cloud.options.pdf;
+  $('cloudAudio').checked = !!cloud.options.audio;
+  if (localKeys && connection.protectedKey) {
+    cloud.session = {
+      key: await openDataKey(decodeSmall(connection.protectedKey)),
+      id: connection.vault,
+      controller: new AbortController(),
+    };
+    await syncNow(false);
+  }
+}
+window.addEventListener('studiochange', () => {
+  if (cloud.session) {
+    cloudStatus('本机有更改 · 等待同步');
+    queueSync();
+  }
+});
+window.addEventListener('online', () => queueSync(500));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) queueSync(500);
+});
+for (const id of ['student', 'words'])
+  on(id, () => (cloud.profileDirty = true), 'input');
+for (const id of ['bookForm', 'material'])
+  on(id, () => (cloud.bookDirty = true), 'input');

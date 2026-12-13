@@ -1,0 +1,15 @@
+node_modules/
+private/
+*.pdf
+*.m4a
+*.mp3
+*.wav
+*.zip
+English_*.json
+studio-*.json
+.env*
+test-results/
+
+*.enc
+build/
+*.tgz

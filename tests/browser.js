@@ -1,0 +1,581 @@
+import { setupLocal, unlockLocal, setKey, fakeKey } from './local-helpers.js';
+const fixtureKey = fakeKey();
+// A deterministic test authenticator survives browser-process restarts.
+// Actual virtual WebAuthn is separately exercised by device.js and pairing.js.
+const fixturePRF = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+import { chromium } from 'playwright-core';
+import { serve } from './serve.js';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const server = await serve(),
+  origin = 'http://localhost:' + server.address().port;
+const dir = await mkdtemp(join(tmpdir(), 'english-studio-test-'));
+let browser, page;
+const errors = [];
+const ui = (id) => page.locator('#' + id);
+const wait = (fn) => page.waitForFunction(fn, null, { timeout: 6500 });
+const run = (fn) => page.evaluate(fn);
+const view = (id) => page.locator('nav [data-view="' + id + '"]').click();
+async function start(first = false) {
+  browser = await chromium.launchPersistentContext(dir, {
+    channel: process.env.CHROME_CHANNEL || 'chrome',
+    viewport: { width: 375, height: 812 },
+  });
+  page = browser.pages()[0];
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('dialog', (d) => d.accept());
+  await page.addInitScript((bytes) => {
+    Object.defineProperty(navigator, 'credentials', {
+      value: {
+        create: async () => ({ rawId: new Uint8Array(32).buffer }),
+        get: async () => ({
+          rawId: new Uint8Array(32).buffer,
+          getClientExtensionResults: () => ({
+            prf: { results: { first: Uint8Array.from(bytes).buffer } },
+          }),
+        }),
+      },
+    });
+  }, fixturePRF);
+  await page.goto(origin);
+  if (first) await page.waitForSelector('#pairCreate');
+  else await unlockLocal(page);
+}
+try {
+  await start(true);
+  await run(async () => {
+    const db = await database;
+    db.close();
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.deleteDatabase('studio.audio');
+      req.onsuccess = resolve;
+      req.onerror = reject;
+    });
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('studio.audio', 1);
+      open.onupgradeneeded = () =>
+        open.result
+          .createObjectStore('mp3')
+          .put({ name: 'old.mp3', blob: new Blob(['old']) }, 'legacy');
+      open.onsuccess = () => {
+        open.result.close();
+        resolve();
+      };
+      open.onerror = reject;
+    });
+    localStorage.setItem('studio.key', 'test-secret');
+    localStorage.setItem(
+      'studio.draft',
+      JSON.stringify({
+        lesson: 'Old text.',
+        questions: 'Question?',
+        speaking: '',
+      }),
+    );
+  });
+  await page.reload();
+  await setupLocal(page);
+  await wait(() => state.lessons?.length === 1);
+  assert.equal(await run(async () => (await cache('legacy')).blob.size), 3);
+  await run(async () => {
+    const seed = {
+      schemaVersion: 2,
+      seedVersion: 1,
+      data: {
+        profile: [{ id: 'student', grade: 'Test' }],
+        textbooks: [],
+        learningEvents: [],
+      },
+    };
+    await restoreBackup(validateBackup(seed));
+    await put('profile', { id: 'student', grade: 'Updated' });
+    await restoreBackup(seed);
+    await refresh();
+  });
+  await ui('feedback').fill('practice tomorrow');
+  await ui('saveFeedback').click();
+  await wait(() => state.events.length === 1);
+  await browser.close();
+  await start();
+  assert.equal(await run(() => state.profile.grade), 'Updated');
+  assert.equal(await run(() => state.events.length), 1);
+  console.log('PASS migration, one-time seed, browser restart');
+  for (const section of [
+    'home',
+    'studio',
+    'memory',
+    'books',
+    'classroom',
+    'options',
+    'daily',
+  ]) {
+    await view(section);
+    assert.equal(
+      await run(() => document.documentElement.scrollWidth),
+      375,
+      section,
+    );
+  }
+  await view('studio');
+  await ui('raw').fill(
+    '## Listening Text\nHere we go.\n## Questions\nWhere? | Home.\n## Speaking\nHow? | Walk. | Why?',
+  );
+  await ui('parse').click();
+  await wait(() => state.lessons.length === 2);
+  assert.equal(await ui('lesson').inputValue(), 'Here we go.');
+  await ui('saveHistory').click();
+  await wait(() => active.history?.length === 1);
+  await view('daily');
+  await ui('previewContext').click();
+  const prompt = await ui('prompt').inputValue();
+  assert.match(prompt, /practice tomorrow/);
+  assert.match(prompt, /Here we go/);
+  console.log('PASS mobile navigation, feedback and local import without key');
+  let dailyCalls = 0,
+    ttsCalls = 0,
+    omniCalls = 0,
+    pdfCalls = 0,
+    synthesisCalls = 0;
+  let failAudio = true,
+    failAt = 0;
+  const seriesPrompts = [];
+  const wav = await run(() => {
+    const bytes = wavChunk(
+      { numberOfChannels: 1, getChannelData: () => new Float32Array(16000) },
+      0,
+      1,
+    );
+    return dataURL(bytes);
+  });
+  const encoded = wav.split(',')[1];
+  await page.route('https://**.aliyuncs.com/**', async (route) => {
+    if (route.request().url() === 'https://audio-test.aliyuncs.com/demo.wav') {
+      assert.equal(route.request().headers().authorization, undefined);
+      return route.fulfill({
+        contentType: 'audio/wav',
+        body: Buffer.from(encoded, 'base64'),
+      });
+    }
+    const req = route.request(),
+      body = req.postDataJSON();
+    assert.ok(req.headers().authorization === 'Bearer ' + fixtureKey);
+    const respond = (parts) =>
+      route.fulfill({
+        contentType: 'text/event-stream',
+        body: parts.map((v) => 'data: ' + JSON.stringify(v) + '\n\n').join(''),
+      });
+    if (body.input && !req.headers()['x-dashscope-sse']) {
+      return route.fulfill({
+        json: {
+          output: {
+            audio: { url: 'https://audio-test.aliyuncs.com/demo.wav' },
+          },
+        },
+      });
+    }
+    if (body.input) {
+      ttsCalls++;
+      return respond([
+        {
+          request_id: 'speech',
+          output: {
+            type: 'sentence-synthesis',
+            original_text: body.input.text,
+            sentence: {
+              words: [{ text: body.input.text, begin_time: 0, end_time: 900 }],
+            },
+            audio: { data: encoded },
+          },
+        },
+        { usage: { characters: 11 }, output: { finish_reason: 'stop' } },
+      ]);
+    }
+    const content = body.messages[0].content;
+    let value;
+    if (Array.isArray(content) && content[0].type === 'input_audio') {
+      omniCalls++;
+      if (failAudio || omniCalls === failAt)
+        return route.fulfill({ status: 502, body: 'failed' });
+      value = {
+        transcript: [{ role: 'unknown', seconds: null, text: 'Test' }],
+        observation: 'Observed',
+        inference: 'Unknown',
+      };
+    } else if (Array.isArray(content)) {
+      pdfCalls++;
+      value = {
+        name: 'Test page',
+        unit: '1',
+        lesson: '',
+        text: 'Sample',
+        grammar: '',
+        vocabulary: 'Sample',
+        patterns: '',
+        goals: '',
+      };
+    } else if (
+      content.includes('综合') ||
+      content.includes('转写时间是全局秒')
+    ) {
+      synthesisCalls++;
+      value = await run(() => ({
+        ...Object.fromEntries(reportFields.map((k) => [k, 'unknown'])),
+        suggestion: 'Review',
+      }));
+    } else {
+      dailyCalls++;
+      if (content.includes('这是连续训练')) {
+        seriesPrompts.push(content);
+        if (seriesPrompts.length === 3)
+          return route.fulfill({ status: 503, body: 'interrupted' });
+      }
+      value = {
+        title: 'Mock lesson',
+        date: content.match(/必须使用 (\d{4}-\d{2}-\d{2})/)[1],
+        listeningText: content.includes('这是连续训练')
+          ? 'Story number ' +
+            ['one', 'two', 'three', 'four'][
+              Number(content.match(/连续训练的第 (\d+)/)[1]) - 1
+            ] +
+            '.'
+          : 'A new day.',
+        learningObjectives: ['learn'],
+        reviewSuggestions: ['repeat'],
+        targetGrammar: [],
+        sourceReferences: [],
+        targetVocabulary: [],
+        listeningQuestions: [{ question: 'When?', answer: 'Today.' }],
+        speakingQuestions: [{ question: 'Tell me.', answer: 'I can.' }],
+      };
+      if (!content.includes('practice tomorrow'))
+        errors.push('No feedback in model context');
+    }
+    return respond([
+      {
+        id: 'mock',
+        choices: [
+          {
+            delta: {
+              content:
+                dailyCalls === 1 && !Array.isArray(content) && !synthesisCalls
+                  ? 'invalid'
+                  : JSON.stringify(value),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      },
+      { usage: { prompt_tokens: 50, completion_tokens: 20 }, choices: [] },
+    ]);
+  });
+  await view('options');
+  await setKey(page, fixtureKey);
+  await ui('saveSettings').click();
+  assert.equal(await run(() => localStorage.getItem('studio.key')), null);
+  await view('studio');
+  await ui('sample').click();
+  await wait(() => !preview.hidden && preview.src.startsWith('blob:'));
+  await run(() => preview.pause());
+  await ui('generate').click();
+  await wait(() => source?.timed && audio.duration > 0);
+  assert.equal(await run(() => rows[0].end), 0.9);
+  await ui('generate').click();
+  await wait(() => $('status').textContent.includes('缓存'));
+  assert.equal(ttsCalls, 1);
+  await ui('favorite').click();
+  await wait(() => $('toast').textContent.includes('已收藏'));
+  await ui('whole').click();
+  await wait(() => audio.currentTime > 0);
+  await ui('stop').click();
+  await ui('hide').check();
+  assert.equal(await ui('lesson').isHidden(), true);
+  await ui('hide').uncheck();
+  console.log('PASS mock TTS, timing, playback, reuse, hiding');
+  await view('classroom');
+  await ui('recording').setInputFiles({
+    name: 'test.wav',
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(encoded, 'base64'),
+  });
+  await ui('audioOptions-consent').check();
+  await ui('classForm-content').fill('observation');
+  await ui('analyze').click();
+  await wait(() => $('toast').textContent.includes('502'));
+  assert.equal(await ui('classForm-content').inputValue(), 'observation');
+  await view('daily');
+  for (const [k, v] of Object.entries({
+    min: 2,
+    max: 5,
+    questions: 1,
+    speaking: 1,
+  }))
+    await ui('dailyForm-' + k).fill(String(v));
+  await ui('generateDaily').click();
+  await wait(() => state.lessons?.length === 3);
+  assert.equal(dailyCalls, 2);
+  await page.locator('#generated button').click();
+  assert.equal(await ui('lesson').inputValue(), 'A new day.');
+  assert.match(await ui('oral').innerText(), /Tell me/);
+  assert.equal(ttsCalls, 1);
+  console.log(
+    'PASS failed audio leaves inputs, independent generation, invalid JSON retry, player',
+  );
+  failAudio = false;
+  await view('classroom');
+  await ui('analyze').click();
+  await wait(() => state.events.some((e) => e.source === 'audio_analysis'));
+  await ui('analyze').click();
+  await wait(() => $('toast').textContent.includes('已加载历史分析'));
+  assert.equal(omniCalls, 2);
+  assert.equal(synthesisCalls, 1);
+  const split = await run(async () => {
+    const buf = {
+      numberOfChannels: 1,
+      getChannelData: () => new Float32Array(230 * 16000),
+    };
+    const file = new File([wavChunk(buf, 0, 230)], 'long.wav');
+    const parts = await audioParts(file, await file.arrayBuffer());
+    return parts.map((p) => [p.start, p.end, p.get().size]);
+  });
+  assert.deepEqual(split, [
+    [0, 210, 6720044],
+    [207, 230, 736044],
+  ]);
+  failAt = omniCalls + 2;
+  await run(async () => {
+    const blob = wavChunk(
+      { numberOfChannels: 1, getChannelData: () => new Float32Array(16000) },
+      0,
+      1,
+    );
+    window.segments = [
+      { start: 0, end: 210 },
+      { start: 207, end: 230 },
+    ].map((p) => ({ ...p, format: 'wav', get: () => blob }));
+    try {
+      await run((signal) =>
+        analyzeParts('long', settings.omni, segments, signal),
+      );
+    } catch (e) {
+      if (!e.message.includes('502')) throw e;
+    }
+  });
+  assert.equal(omniCalls, failAt);
+  const count = await run(() =>
+    run(
+      async (signal) =>
+        (await analyzeParts('long', settings.omni, segments, signal)).length,
+    ),
+  );
+  assert.equal(omniCalls, failAt + 1);
+  assert.equal(count, 2);
+  const streaming = await run(async () => {
+    const blob = wavChunk(
+      {
+        numberOfChannels: 1,
+        getChannelData: () => new Float32Array(230 * 16000).fill(0.25),
+      },
+      0,
+      230,
+    );
+    const { parts, close } = await streamingParts(
+      new File([blob], 'long.wav'),
+      new AbortController().signal,
+    );
+    try {
+      const last = await parts.at(-1).get();
+      return [
+        parts.length,
+        last.size,
+        new DataView(await last.arrayBuffer()).getInt16(444, true) > 0,
+      ];
+    } finally {
+      close();
+    }
+  });
+  assert.deepEqual(streaming, [2, 736044, true]);
+  console.log(
+    'PASS WAV splitting, streaming decode, overlap and interrupted segment retry',
+  );
+  await view('books');
+  await ui('bookForm-name').fill('Sample');
+  await ui('saveBook').click();
+  await wait(() => state.books.length === 1);
+  const pdf = await page.pdf({ pageRanges: '1' });
+  await ui('pdf').setInputFiles({
+    name: 'book.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf,
+  });
+  await wait(() => !!$('pdfChoice').value);
+  await ui('parsePage').click();
+  await wait(() => state.books.length === 2);
+  await ui('parsePage').click();
+  await wait(() => tasks.size === 0);
+  assert.equal(pdfCalls, 1);
+  console.log('PASS mock recording cache, local PDF.js and mock vision cache');
+  const result = await run(async () => {
+    const light = await makeBackup(false),
+      full = await makeBackup(true);
+    const json = await light.text(),
+      pack = await readBackup(new File([full], 'test.zip'));
+    const before = JSON.parse(json);
+    const sealed = await sealBackup(light, localKeys.backup);
+    let invalid = 0;
+    try {
+      await unlockBackup(
+        sealed,
+        await crypto.subtle.importKey('raw', randomBytes(32), 'PBKDF2', false, [
+          'deriveKey',
+        ]),
+      );
+    } catch {
+      invalid++;
+    }
+    try {
+      validateBackup({ schemaVersion: 2, data: {} });
+    } catch {
+      invalid++;
+    }
+    try {
+      validateBackup({
+        ...before,
+        data: { ...before.data, lessons: [{ id: 'bad' }] },
+      });
+    } catch {
+      invalid++;
+    }
+    if (
+      invalid !== 3 ||
+      (await (await unlockBackup(sealed, localKeys.backup)).text()) !== json
+    )
+      throw Error('validation / encryption failed');
+    await restoreBackup(pack, true);
+    await restoreBackup(pack);
+    const after = JSON.parse(await (await makeBackup(false)).text());
+    await cleanAudio(0, true);
+    const songs = await allRecords('mp3');
+    return [
+      json.includes('test-secret'),
+      JSON.stringify(before.data) === JSON.stringify(after.data),
+      songs.filter((a) => a.blob).length,
+      (await allRecords('lessons')).length,
+      pack.data.files.filter((v) => v.blob).length,
+    ];
+  });
+  assert.deepEqual(result, [false, true, 1, 3, 2]);
+  await view('classroom');
+  const sunday = await run(() => shift(today(), (7 - new Date().getDay()) % 7));
+  await ui('classForm-date').fill(sunday);
+  await ui('planAfterClass').click();
+  assert.equal(await ui('dailyForm-days').inputValue(), '4');
+  assert.match(await ui('planPreview').innerText(), /周一[\s\S]*周四/);
+  await ui('vacationPlan').click();
+  assert.equal(await ui('dailyForm-days').inputValue(), '1');
+  await ui('regularPlan').click();
+  await ui('generateDaily').click();
+  await wait(() => $('toast').textContent.includes('503') && tasks.size === 0);
+  assert.equal(await page.locator('#generated button').count(), 2);
+  await ui('generateDaily').click();
+  await wait(() => state.lessons.length === 7 && tasks.size === 0);
+  assert.equal(seriesPrompts.length, 5);
+  assert.match(seriesPrompts[4], /第 4 天，共 4 天/);
+  assert.match(seriesPrompts[4], /"lastStory": "Story number three\."/);
+  assert.equal(await page.locator('#generated button').count(), 4);
+  assert.equal(
+    await run(
+      () =>
+        new Set(
+          state.lessons
+            .filter((l) => l.batch?.signature.includes('"days":4'))
+            .map((l) => l.date),
+        ).size,
+    ),
+    4,
+  );
+  console.log(
+    'PASS classroom scheduling, holiday mode, four-day context and resume',
+  );
+  await ui('batchSpeech').click();
+  await wait(
+    () => tasks.size === 0 && $('batchStatus').textContent.includes('4 / 4'),
+  );
+  assert.equal(ttsCalls, 5);
+  await ui('batchSpeech').click();
+  await wait(() => tasks.size === 0);
+  assert.equal(ttsCalls, 5);
+  assert.equal(
+    await run(
+      () =>
+        state.lessons.filter((l) => l.audioId && l.title === 'Mock lesson')
+          .length,
+    ),
+    4,
+  );
+  await view('home');
+  await ui('quickFeedback').click();
+  assert.equal(await run(() => document.activeElement.id), 'feedback');
+  const choosing = page.waitForEvent('filechooser');
+  await ui('uploadClass').click();
+  const chooser = await choosing;
+  assert.equal(await chooser.element().getAttribute('id'), 'recording');
+  await chooser.setFiles([]);
+  console.log('PASS mobile shortcuts, batch speech and local reuse');
+  await run(async () => {
+    await put('usage', { id: 'budget', date: today(), task: 'test', cost: 51 });
+    await renderUsage();
+    await atomic(['protection'], (s) => s('protection').delete('bailian'));
+    await importText('Another day.');
+    const existing = state.lessons.find((l) => l.text === 'Here we go.');
+    await openLesson(existing);
+    if (!source?.blob) throw Error('offline cache unavailable');
+  });
+  assert.equal(ttsCalls, 5);
+  await run(() => navigator.serviceWorker.ready.then(() => true));
+  assert.ok(
+    await page.evaluate(async (secret) => {
+      for (const name of await caches.keys()) {
+        const cached = await caches.open(name);
+        for (const req of await cached.keys()) {
+          if (
+            req.headers.has('authorization') ||
+            new URL(req.url).origin !== location.origin ||
+            req.url.includes('seed.json')
+          )
+            return false;
+          if ((await (await cached.match(req)).text()).includes(secret))
+            return false;
+        }
+      }
+      return true;
+    }, fixtureKey),
+  );
+  await browser.setOffline(true);
+  await page.reload();
+  await unlockLocal(page);
+  await wait(() => state.lessons?.length === 8);
+  assert.equal(
+    await run(
+      () => state.events.filter((e) => e.type === 'classroom_analysis').length,
+    ),
+    1,
+  );
+  assert.deepEqual(errors, []);
+  console.log('PASS JSON/ZIP restore, merge, retention, offline reload');
+} catch (e) {
+  console.error(
+    errors,
+    await page
+      ?.locator('#toast')
+      .textContent()
+      .catch(() => ''),
+  );
+  throw e;
+} finally {
+  await browser?.close();
+  server.close();
+  await rm(dir, { force: true, recursive: true, maxRetries: 3 });
+}

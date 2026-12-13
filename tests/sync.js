@@ -1,0 +1,338 @@
+import { setupLocal, virtualPRF, setKey, fakeKey } from './local-helpers.js';
+const phoneKey = fakeKey(),
+  pcKey = fakeKey();
+import { chromium } from 'playwright-core';
+import { serve } from './serve.js';
+import assert from 'node:assert/strict';
+const server = await serve();
+const browser = await chromium.launch({
+  channel: process.env.CHROME_CHANNEL || 'chrome',
+});
+const errors = [];
+const drive = new Map();
+const account = 'fixture-account';
+async function device(protectedDB = false) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('dialog', (d) => d.accept());
+  await page.exposeFunction('driveNames', () => [...drive.keys()].reverse());
+  await page.exposeFunction('driveWrite', (n, b) => drive.set(n, b) && true);
+  await page.exposeFunction('driveRead', (n) => drive.get(n));
+  await virtualPRF(page);
+  await page.goto('http://localhost:' + server.address().port);
+  await setupLocal(page);
+  await setKey(page, protectedDB ? phoneKey : pcKey);
+
+  if (!drive.size) {
+    // Keep the transport test fully local, including the pre-authorized download.
+    const result = await page.evaluate(async () => {
+      const original = window.fetch;
+      const requests = [];
+      const base = 'https://graph.microsoft.com/v1.0/me/drive';
+      const download = 'https://media.example.test/temp';
+      window.fetch = async (url, init) => {
+        const href = String(url);
+        requests.push([href, init.method, init.headers?.Authorization]);
+        if (href === download) return new Response('fixture');
+        if (href === base + '/special/approot')
+          return Response.json({ id: 'root-id' });
+        if (href.includes('/children?'))
+          return Response.json({
+            value: [{ name: 'one' }],
+            '@odata.nextLink': base + '/next',
+          });
+        if (href === base + '/next')
+          return Response.json({ value: [{ name: 'two' }] });
+        if (href.includes('downloadUrl'))
+          return Response.json({ '@microsoft.graph.downloadUrl': download });
+        if (init.method === 'PUT') return Response.json({ id: 'test-file' });
+        throw Error('Unexpected Graph request');
+      };
+      try {
+        const store = graphStore(
+          {
+            acquireTokenSilent: async () => ({ accessToken: 'fixture-token' }),
+          },
+          {},
+          new AbortController().signal,
+        );
+        const names = await store.list();
+        await store.write('test.bin', new Blob(['fixture']));
+        const body = await (await store.read('test.bin')).text();
+        return { names, body, requests };
+      } finally {
+        window.fetch = original;
+      }
+    });
+    assert.deepEqual(result.names, ['one', 'two']);
+    assert.equal(result.body, 'fixture');
+    assert.match(
+      result.requests.find((r) => r[1] === 'PUT')[0],
+      /root-id:\/test\.bin:\/content$/,
+    );
+    assert.ok(
+      result.requests
+        .slice(0, -1)
+        .every((r) => r[2] === 'Bearer fixture-token'),
+    );
+    assert.ok(!result.requests.at(-1)[2]);
+    console.log(
+      'PASS simulated Graph pagination, PUT path and download token isolation',
+    );
+  }
+  await page.evaluate(async (id) => {
+    window.testDrive = {
+      list: driveNames,
+      read: async (n) => new Blob([Uint8Array.from(await driveRead(n))]),
+      write: async (n, b) =>
+        driveWrite(n, [...new Uint8Array(await b.arrayBuffer())]),
+    };
+    cloud.account = { homeAccountId: id, username: 'example' };
+    cloud.identity = { clearCache: async () => {} };
+    graphStore = () => testDrive;
+    window.syncFixture = async () => {
+      await syncNow();
+      if (!$('cloudInfo').textContent.match(/^(已同步|待处理)/))
+        throw Error($('cloudInfo').textContent);
+      return $('cloudIssues').childElementCount;
+    };
+  }, account);
+  return page;
+}
+// This suite isolates sync behavior. pairing.js tests key transfer end to end.
+const shared = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+async function unlock(page, sameFamily = true) {
+  if (sameFamily)
+    await page.evaluate(async (bits) => {
+      localKeys.sync = await openDataKey(Uint8Array.from(bits));
+    }, shared);
+  await page.locator('nav [data-view="options"]').click();
+  await page.click('#cloudUnlock');
+  await page.waitForFunction(() => !$('cloudUnlock').disabled);
+  return page.locator('#cloudInfo').textContent();
+}
+try {
+  const phone = await device(true),
+    pc = await device();
+  await phone.evaluate(async () => {
+    await put('profile', {
+      id: 'student',
+      grade: 'fictional',
+      focus: 'Initial',
+    });
+    await put(
+      'learningEvents',
+      eventRecord('parent_feedback', 'original', { id: 'delete' }),
+    );
+    await put('files', {
+      id: 'recording:abc',
+      blob: new Blob(['forbidden recording']),
+    });
+    await put('files', {
+      id: 'pdf:example:xyz',
+      name: 'private.pdf',
+      blob: new Blob(['fake pdf']),
+    });
+    await cache('audio-a', {
+      name: 'voice.mp3',
+      blob: new Blob(['fake voice']),
+      favorite: true,
+    });
+    await cache('audio-b', { name: 'ignore.mp3', blob: new Blob(['ignore']) });
+    $('cloudPDF').checked = true;
+    await refresh();
+  });
+  assert.match(await unlock(phone), /已同步/);
+  assert.equal(
+    await phone.evaluate(async () => {
+      const c = await get('syncLocal', 'connection');
+      return (
+        !!c.protectedKey &&
+        !c.key &&
+        !(await rawRead('syncLocal', 'count')) &&
+        !JSON.stringify(await rawRead('sealed', 'getAll')).includes(
+          c.protectedKey,
+        )
+      );
+    }),
+    true,
+  );
+  assert.equal(
+    [...drive.keys()].filter((k) => k.startsWith('asset-')).length,
+    2,
+  );
+  for (const [name, b] of drive) {
+    assert.doesNotMatch(
+      name + Buffer.from(b).toString(),
+      /test-secret|fake voice|forbidden recording|private\.pdf|fictional|this is only a fixture/,
+    );
+  }
+  const files = drive.size;
+  for (const [page, key] of [
+    [pc, pcKey],
+    [phone, phoneKey],
+  ]) {
+    assert.ok(
+      await page.evaluate(
+        async (expected) => (await access.token()) === expected,
+        key,
+      ),
+    );
+  }
+  await unlock(pc, false);
+  assert.match(await pc.locator('#toast').textContent(), /不匹配/);
+  assert.equal(drive.size, files);
+  assert.match(await unlock(pc), /已同步/);
+  assert.deepEqual(
+    await pc.evaluate(async () => [
+      (await get('profile', 'student')).grade,
+      !!(await get('files', 'pdf:example:xyz')).blob,
+      !!(await cache('audio-a')),
+      !!(await get('files', 'recording:abc')),
+      await syncFixture(),
+    ]),
+    ['fictional', false, false, false, 0],
+  );
+  assert.deepEqual(
+    await pc.evaluate(async () => [
+      await (await localAttachment('mp3', 'audio-a')).blob.text(),
+      await (await localAttachment('files', 'pdf:example:xyz')).blob.text(),
+      await syncFixture(),
+    ]),
+    ['fake voice', 'fake pdf', 0],
+  );
+  assert.equal(drive.size, files);
+  assert.ok(
+    await pc.evaluate(
+      async (expected) => (await access.token()) === expected,
+      pcKey,
+    ),
+  );
+  console.log(
+    'PASS encrypted sync, wrong family rejection, lazy attachments, no redundant commit',
+  );
+  await phone.evaluate(async () => {
+    await removeRecord('learningEvents', 'delete');
+    await put('profile', { ...state.profile, focus: 'from phone' });
+    await syncFixture();
+  });
+  await pc.evaluate(async () => {
+    await put('profile', { ...state.profile, grade: 'from computer' });
+    await put(
+      'learningEvents',
+      eventRecord('training_feedback', 'new feedback'),
+    );
+  });
+  assert.equal(await pc.evaluate(() => syncFixture()), 0);
+  assert.deepEqual(
+    await phone.evaluate(async () => [
+      await syncFixture(),
+      state.profile.focus,
+      state.profile.grade,
+      state.events.map((e) => e.content),
+    ]),
+    [0, 'from phone', 'from computer', ['new feedback']],
+  );
+  assert.equal(
+    await pc.evaluate(async () => !!(await get('learningEvents', 'delete'))),
+    false,
+  );
+  await phone.evaluate(async () => {
+    await put('profile', { ...state.profile, focus: 'LEFT' });
+    await syncFixture();
+  });
+  assert.equal(
+    await pc.evaluate(async () => {
+      await put('profile', { ...state.profile, focus: 'RIGHT' });
+      return syncFixture();
+    }),
+    1,
+  );
+  await pc.locator('#cloudIssues button').first().click();
+  await pc.waitForFunction(
+    () => !cloud.controller && !$('cloudIssues').children.length,
+  );
+  assert.equal(
+    await phone.evaluate(async () => {
+      await syncFixture();
+      return (await get('profile', 'student')).focus;
+    }),
+    'RIGHT',
+  );
+  console.log('PASS two-way edits, deletion markers and conflict resolution');
+  const third = await device();
+  assert.match(await unlock(third), /已同步/);
+  assert.equal(await third.evaluate(() => state.profile.focus), 'RIGHT');
+  assert.equal(await third.evaluate(() => state.events.length), 1);
+  // Create enough small commits to exercise accelerated restore on an empty device.
+  await phone.evaluate(async () => {
+    const s = cloud.session;
+    for (let i = 0; i < 64; i++) {
+      const name = 'change-' + uid() + '.bin';
+      const payload = encodeRecord({ version: 1, changes: [] });
+      await testDrive.write(
+        name,
+        await encryptBytes(s.key, s.id + name, vaultBytes(payload)),
+      );
+    }
+    await syncFixture();
+  });
+  assert.equal(
+    [...drive.keys()].filter((n) => n.startsWith('snapshot-')).length,
+    1,
+  );
+  assert.ok(
+    await phone.evaluate(
+      async (forbidden) => {
+        const { key, id } = cloud.session;
+        const names = (await testDrive.list()).filter((n) =>
+          /^(change|snapshot)-/.test(n),
+        );
+        const local = await get('syncLocal', 'connection');
+        forbidden.push(local.protectedKey);
+        for (const n of names) {
+          const plain = new TextDecoder().decode(
+            await decryptBytes(key, id + n, await testDrive.read(n)),
+          );
+          if (
+            forbidden.some((v) => plain.includes(v)) ||
+            /"(?:shortcut|credential|prfOutput|apiKey|protectedKey|bailian|dek|kek)"\s*:/i.test(
+              plain,
+            )
+          )
+            return false;
+        }
+        return names.length >= 65;
+      },
+      [pcKey, phoneKey],
+    ),
+  );
+  console.log(
+    'PASS decrypted cloud changes and snapshot exclude local secrets',
+  );
+  const restored = await device();
+  assert.match(await unlock(restored), /已同步/);
+  assert.equal(await restored.evaluate(() => state.profile.focus), 'RIGHT');
+  await phone.evaluate(async () => {
+    await put(
+      'learningEvents',
+      eventRecord('parent_feedback', 'after snapshot'),
+    );
+    await syncFixture();
+  });
+  const last = [...drive.keys()].filter((k) => k.startsWith('change-')).at(-1);
+  drive.get(last)[18] ^= 1;
+  const fourth = await device();
+  assert.match(await unlock(fourth), /解密失败/);
+  assert.equal(
+    await fourth.evaluate(async () => !!(await get('profile', 'student'))),
+    false,
+  );
+  console.log(
+    'PASS reverse replay, snapshot recovery and authenticated rejection of tampering',
+  );
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  server.close();
+}

@@ -1,1024 +1,739 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>English Studio · 本地测试版</title><style>
-:root{color-scheme:light dark;--bg:#f2f5f1;--panel:#fff;--ink:#18312b;--muted:#526660;--line:#dce5df;--accent:#176d58}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,Arial,sans-serif}main{max-width:680px;margin:auto;padding:18px 14px 48px}header{padding:10px 3px 20px}h1{font-size:28px;margin:4px 0}h2{font-size:19px;margin:0 0 12px}p{margin:8px 0}small,.muted{color:var(--muted);font-size:13px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:14px}label{display:block;font-size:13px;font-weight:600;margin:10px 0 4px}input,textarea,select,button{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--panel);padding:10px;width:100%;min-width:0}textarea{resize:vertical;min-height:110px}button{width:auto;cursor:pointer;font-weight:600}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button:disabled{opacity:.5}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent)}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1}.row>button{flex:1 1 auto}.status{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;border-radius:10px;background:var(--bg);font-size:13px;margin:10px 0}audio{width:100%;margin:10px 0}.sentence{display:grid;grid-template-columns:34px 1fr;gap:8px;padding:12px 0;border-top:1px solid var(--line)}.sentence .controls{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.sentence .controls button{font-size:13px;padding:7px}.sentence.active{color:var(--accent)}.time{font-size:12px;color:var(--muted)}summary{cursor:pointer;font-weight:600}a{color:var(--accent)}.checks label{display:flex;gap:8px;align-items:center;font-size:14px}.checks input{width:auto}.question{padding:10px 0;border-top:1px solid var(--line)}.question div{margin:6px 0}.tag{letter-spacing:.08em;font-size:11px;font-weight:700;color:var(--accent)}@media(prefers-color-scheme:dark){:root{--bg:#111b18;--panel:#1b2924;--ink:#e7f4ed;--muted:#adbbb4;--line:#3b5047;--accent:#27937a}a{color:#81d7be}}
-.sentence.current{background:rgba(44,172,128,.15);box-shadow:inset 4px 0 var(--accent)}</style></head><body><main><header><div class="tag">ENGLISH STUDIO / LOCAL LAB</div><h1>英语听说训练</h1><p class="muted">本地网页原型 · 无后端 · 测试直接调用 / 导入音频 / 逐句标记</p></header>
-<section class="panel"><h2>1. 课件</h2>
-<button class="primary" id="all">一键粘贴 ChatGPT 素材</button>
-<p class="muted">请让 ChatGPT 用「听力原文」「听力问题」「口语训练」三个标题各占一行。问题每行一题，可用 | 分隔参考答案。只更新识别到的部分，无标题时请分开粘贴。</p>
-<textarea id="manual" hidden rows="4" aria-label="手动粘贴" placeholder="请在这里按 Ctrl+V 或长按粘贴"></textarea><div id="notice" role="status"></div><label for="lesson">英文文章（可直接粘贴 ChatGPT 内容）</label><textarea id="lesson" rows="6">Last Saturday, Emma and her father went to a little park near their home. It was a beautiful morning, and the weather was warm and sunny. As they walked along the water, Emma noticed a little bird under a tree. It looked tired and couldn't fly. Her father said, "We need to be gentle and stay calm."</textarea><div class="row"><button id="split" class="primary">更新句子列表</button><button id="paste">只粘贴原文</button></div><p class="muted">更新文章会清除当前时间标记；重新导入音频后请重新对齐。</p></section>
-<section class="panel"><h2>2. 阿里 API 直连测试</h2><label for="base">北京业务空间 DashScope Base URL</label><input id="base" type="url" placeholder="https://ws-xxx.cn-beijing.maas.aliyuncs.com/api/v1" autocomplete="off" spellcheck="false"><label for="key">API Key（在此浏览器明文保存）</label><input id="key" type="password" placeholder="sk-ws-…" autocomplete="off" spellcheck="false">
-<p class="muted">地址和密钥自动填充，仅在私人设备使用。同源网页脚本可读取本地数据。</p><button id="forget">清除本地地址和密钥</button><span id="saved" role="status"></span><div class="row"><div><label for="model">模型</label><select id="model"><option value="qwen-audio-3.1-tts-flash">3.1 Flash</option><option value="qwen-audio-3.1-tts-plus">3.1 Plus</option></select></div><div><label for="voice">音色</label><select id="voice"></select></div></div><label for="rate">合成语速</label><select id="rate"><option>1.0</option><option>0.9</option><option>0.8</option><option>1.1</option></select><div class="row" style="margin-top:12px"><button id="probe">测试跨域（不使用密钥）</button><button id="sample" class="primary">生成音色试听</button><button id="generate" class="primary">生成整篇音频和时间戳</button></div><p class="muted">按原文、模型、音色和合成语速自动复用本地音频。未命中缓存时，试听和整篇生成会调用付费 API（如有免费额度则优先按账户规则抵扣）。测试使用固定短句。音色试听不会覆盖当前课件。仅允许请求你填写的北京阿里云业务空间地址，不调用第三方代理。</p><audio id="preview" controls preload="metadata" hidden></audio><div id="status" class="status" role="status">页面脚本尚未启动。如果此文字一直不变，当前 HTML 查看方式可能禁用了 JavaScript。</div></section>
-<section class="panel"><h2>3. 听力与逐句播放</h2><label for="file">导入已有的 MP3</label><input id="file" type="file" accept="audio/*,.mp3,.m4a,.wav"><audio id="audio" controls preload="metadata" playsinline></audio><div class="row"><button id="whole" class="primary">整篇播放</button><button id="twice">整篇两遍</button><button id="stop">停止</button><button id="download">保存音频</button></div><div class="row"><div><label for="speed">播放速度</label><select id="speed"><option>1.0</option><option>0.8</option><option>0.9</option><option>1.2</option></select></div><div><label for="repeat">单句重复</label><select id="repeat"><option>1</option><option>2</option><option>3</option><option>5</option></select></div></div><div class="checks"><label><input id="hide" type="checkbox">隐藏听力原文</label></div><p class="muted">新音频按英文原文分句，使用阿里云字词时间戳。旧缓存需点击生成按钮重新合成一次，可能产生费用。可拖动播放器并点击「设起点」「设终点」微调。</p><div id="alignment" role="status"></div><div id="sentences"></div></section>
-<section class="panel"><h2>4. 理解与口语问答</h2><button id="pasteQ">粘贴问题</button><details><summary>编辑题目（每行：问题 | 参考答案）</summary><textarea id="questions" rows="6">Where did Emma and her father go? | They went to a little park near their home.
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data: https://*.aliyuncs.com; connect-src 'self' blob: https://*.aliyuncs.com https://login.microsoftonline.com https://*.msauth.net https://*.msftauth.net https://graph.microsoft.com https://*.1drv.com https://*.onedrive.com https://*.sharepoint.com https://*.live.com https://*.storage.live.com; worker-src 'self' blob:; frame-src 'self' https://login.microsoftonline.com https://login.live.com; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>English Studio · 听说训练</title>
+    <meta name="theme-color" content="#165747" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" href="icon.svg" />
+    <link rel="apple-touch-icon" href="icon-180.png" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="initializing">
+    <dialog id="lockScreen">
+      <h2>解锁 English Studio</h2>
+      <p id="unlockInfo">
+        使用本机通行密钥解锁。若凭据失效，请保留本站数据，在空白浏览器中由另一台设备批准配对。
+      </p>
+      <button class="primary" id="localPasskey">使用通行密钥解锁</button>
+      <p role="status" id="lockError"></p>
+    </dialog>
+    <header>
+      <div class="brand">
+        <img src="icon.svg" width="38" height="38" alt="" />English Studio
+      </div>
+      <nav id="nav">
+        <button data-view="home">今日</button
+        ><button data-view="studio">听说</button
+        ><button data-view="daily">生成</button
+        ><button data-view="memory">档案</button
+        ><button data-view="books">教材</button
+        ><button data-view="classroom">课堂</button
+        ><button data-view="options">设置</button>
+      </nav>
+    </header>
+    <main>
+      <div class="row" id="alerts">
+        <button id="lockNow" hidden>锁定</button>
+        <button id="syncStatus" data-view="options">云同步未开启</button
+        ><button id="backupAlert" data-view="options" hidden></button
+        ><span id="budgetAlert"></span>
+      </div>
+      <div id="running">
+        <span id="progress" role="status"></span
+        ><button id="cancelJob" hidden>取消任务</button>
+      </div>
+      <div id="toast" role="status" hidden></div>
+      <article id="home">
+        <div class="hero">
+          <div class="tag" id="day"></div>
+          <h1 id="todayTitle">今天，听个好故事</h1>
+          <p id="reviewToday"></p>
+          <div class="shortcuts">
+            <button id="todayLesson">▶ 今日训练</button
+            ><button id="uploadClass">上传课堂录音</button>
+            <button data-view="daily">生成多日课件</button
+            ><button id="quickFeedback">添加家长反馈</button>
+          </div>
+        </div>
+        <div class="columns">
+          <section class="panel">
+            <div class="row">
+              <h2>训练课件</h2>
+              <button data-view="studio" id="goImport">导入课件</button>
+            </div>
+            <input
+              id="findLesson"
+              type="search"
+              placeholder="查找标题、日期或词汇"
+            />
+            <div id="library"></div>
+            <button id="newLesson">新建空白课件</button>
+          </section>
+          <section class="panel">
+            <h2>家长反馈</h2>
+            <label>学习日期<input type="date" id="feedbackDate" /></label
+            ><label
+              >今天的观察或安排<textarea
+                id="feedback"
+                placeholder="记录哪些词还不熟，或下一次想怎么练"
+              ></textarea>
+            </label>
+            <div class="row">
+              <label
+                >类别<select id="category">
+                  <option>学习观察</option>
+                  <option>长期偏好</option>
+                  <option>临时要求</option>
+                  <option>进度纠正</option>
+                </select></label
+              >
+              <label id="expiryField" hidden
+                >有效至（含）<input type="date" id="expires"
+              /></label>
+            </div>
+            <label>加入长期复习（可选，逗号分隔）<input id="weak" /></label>
+            <div class="actions">
+              <button class="primary" id="saveFeedback">记录反馈</button
+              ><button data-view="memory">查看历史</button>
+            </div>
+          </section>
+        </div>
+      </article>
+      <article id="studio" hidden>
+        <section class="panel" id="importPanel">
+          <h2>导入训练材料</h2>
+          <textarea
+            id="raw"
+            placeholder="在这里粘贴 ChatGPT 课件、Markdown、英文文章或 JSON"
+          ></textarea>
+          <div class="row">
+            <select id="origin">
+              <option value="chatgpt_import">ChatGPT</option>
+              <option value="external_import">其他来源</option>
+              <option value="manual_created">手动编写</option></select
+            ><button id="parse" class="primary">本地导入并保存</button
+            ><button id="restore">选择 JSON</button
+            ><input id="lessonFile" type="file" accept=".json" hidden />
+          </div>
+          <details>
+            <summary>可选 AI 结构识别</summary>
+            <p>只提取结构。请对照原文检查后保存。</p>
+            <button id="structure">识别结构（付费）</button>
+          </details>
+        </section>
+        <section class="panel">
+          <div class="row">
+            <label>课件标题<input id="lessonTitle" /></label
+            ><label>日期<input id="lessonDate" type="date" /></label>
+          </div>
+          <div id="lessonMeta"></div>
+          <div class="actions">
+            <button id="saveHistory" class="primary">确认文字并保存</button
+            ><button id="saveLesson">导出课件 JSON</button
+            ><button id="audit">AI 审核及改进</button>
+          </div>
+          <details id="versions">
+            <summary>查看原稿与历史版本</summary>
+            <pre id="original"></pre>
+          </details>
+        </section>
+        <section class="panel">
+          <h2>编辑课件</h2>
+          <button class="primary" id="all">一键粘贴 ChatGPT 素材</button>
+          <p class="muted">
+            请让 ChatGPT
+            用「听力原文」「听力问题」「口语训练」三个标题各占一行。问题每行一题，可用
+            | 分隔参考答案。只更新识别到的部分，无标题时请分开粘贴。
+          </p>
+          <textarea
+            id="manual"
+            hidden
+            rows="4"
+            aria-label="手动粘贴"
+            placeholder="请在这里按 Ctrl+V 或长按粘贴"
+          ></textarea>
+          <div id="notice" role="status"></div>
+          <label for="lesson">英文文章（可直接粘贴 ChatGPT 内容）</label
+          ><textarea id="lesson" rows="6">
+Last Saturday, Emma and her father went to a little park near their home. It was a beautiful morning, and the weather was warm and sunny. As they walked along the water, Emma noticed a little bird under a tree. It looked tired and couldn't fly. Her father said, "We need to be gentle and stay calm."</textarea
+          >
+          <div class="row">
+            <button id="split" class="primary">更新句子列表</button
+            ><button id="paste">只粘贴原文</button>
+          </div>
+          <p class="muted">
+            更新文章会清除当前时间标记；重新导入音频后请重新对齐。
+          </p>
+        </section>
+        <section class="panel">
+          <h2>美式朗读</h2>
+          <div class="row">
+            <div>
+              <label for="model">模型</label
+              ><select id="model">
+                <option value="qwen-audio-3.1-tts-flash">3.1 Flash</option>
+                <option value="qwen-audio-3.1-tts-plus">3.1 Plus</option>
+              </select>
+            </div>
+            <div>
+              <label for="voice">音色</label
+              ><select id="voice"></select>
+            </div>
+          </div>
+          <label>朗读指令（选填）<input id="instruction" /></label
+          ><label for="rate">合成语速</label
+          ><select id="rate">
+            <option>1.0</option>
+            <option>0.9</option>
+            <option>0.8</option>
+            <option>1.1</option>
+          </select>
+          <div class="row" id="speechActions">
+            <button id="probe">测试跨域（不使用密钥）</button
+            ><button id="sample" class="primary">生成音色试听</button
+            ><button id="generate" class="primary">生成整篇音频和时间戳</button>
+          </div>
+          <p class="muted">
+            按原文、模型、音色和合成语速自动复用本地音频。未命中缓存时，试听和整篇生成会调用付费
+            API（如有免费额度则优先按账户规则抵扣）。测试使用固定短句。音色试听不会覆盖当前课件。请先在设置中配置百炼。
+          </p>
+          <audio id="preview" controls preload="metadata" hidden></audio>
+          <div id="status" class="status" role="status">
+            页面脚本尚未启动。如果此文字一直不变，当前 HTML 查看方式可能禁用了
+            JavaScript。
+          </div>
+        </section>
+        <section class="panel" id="listen">
+          <h2>听力与逐句播放</h2>
+          <label for="file">导入已有的 MP3</label
+          ><input id="file" type="file" accept="audio/*,.mp3,.m4a,.wav" /><audio
+            id="audio"
+            controls
+            preload="metadata"
+            playsinline
+          ></audio>
+          <div class="row">
+            <button id="whole" class="primary">整篇播放</button
+            ><button id="twice">整篇两遍</button><button id="stop">停止</button
+            ><button id="download">保存音频</button>
+          </div>
+          <div class="row">
+            <div>
+              <label for="speed">播放速度</label
+              ><select id="speed">
+                <option>1.0</option>
+                <option>0.8</option>
+                <option>0.9</option>
+                <option>1.2</option>
+              </select>
+            </div>
+            <div>
+              <label for="repeat">单句重复</label
+              ><select id="repeat">
+                <option>1</option>
+                <option>2</option>
+                <option>3</option>
+                <option>5</option>
+              </select>
+            </div>
+          </div>
+          <label
+            >两遍间隔（秒）<input id="gap" type="number" min="0" value="5"
+          /></label>
+          <div class="checks">
+            <label><input id="hide" type="checkbox" />隐藏听力原文</label>
+          </div>
+          <button id="favorite">收藏 / 取消收藏音频</button>
+          <p class="muted">
+            新音频按英文原文分句，使用阿里云字词时间戳。旧缓存需点击生成按钮重新合成一次，可能产生费用。可拖动播放器并点击「设起点」「设终点」微调。
+          </p>
+          <div id="alignment" role="status"></div>
+          <div id="sentences"></div>
+        </section>
+        <section class="panel">
+          <h2>理解与口语问答</h2>
+          <button id="pasteQ">粘贴问题</button>
+          <details>
+            <summary>编辑题目（每行：问题 | 参考答案）</summary>
+            <textarea id="questions" rows="6">
+Where did Emma and her father go? | They went to a little park near their home.
 What did Emma see under a tree? | She saw a little bird.
 Why do you think they needed to stay calm? | They needed to be gentle because the bird was frightened.
-What would you do if you found an injured bird? | I would ask an adult for help and try to keep the bird safe.</textarea><button id="updateQ">更新问题</button></details><div id="qa"></div><div class="row"><button id="prevQ">上一题</button><button id="nextQ">下一题</button></div></section>
-<section class="panel"><h2>5. 口语训练</h2><button id="pasteS">粘贴口语材料</button><textarea id="speaking" aria-label="口语训练材料" rows="6"></textarea></section><section class="panel"><h2>6. 本地课件文件</h2><div class="row"><button id="saveLesson">导出课件 JSON</button><button id="restore">导入课件 JSON</button></div><input id="lessonFile" type="file" accept="application/json,.json" hidden><p class="muted">课件 JSON 包含文章、题目、口语材料和手动时间标记，不包含密钥或 MP3。跨设备使用时请另存音频。时间标记仅适用于同一份音频。当前浏览器若不支持下载，可使用分享/文件功能；本版没有自动历史库。</p></section></main>
-<script>
-'use strict';
-const $ = (id) => document.getElementById(id),
-  audio = $('audio'),
-  preview = $('preview');
-let rows = [],
-  qs = [],
-  qi = 0,
-  mode = 'idle',
-  segment = null,
-  remain = 0,
-  timer = null,
-  generation = 0,
-  source = null,
-  objectUrl = null,
-  previewUrl = null,
-  expectedAudio = '',
-  pendingMarks = null;
-const flash = [
-  'Abby',
-  'Annie',
-  'Ava',
-  'Beth',
-  'Betty',
-  'Cally',
-  'Cindy',
-  'Donna',
-  'Andy',
-  'Brian',
-  'David',
-  'Emily',
-  'Luna',
-  'Eric',
-  'Luca',
-].map((x) => x + '_v3.1');
-const common = [
-  'longanlingxin_v3.1',
-  'longanhuan_v3.1',
-  'longanfengyue_v3.1',
-  'xunanchuan_v3.1',
-];
-function voiceList() {
-  let selected = $('voice').value;
-  let vals = $('model').value.endsWith('flash')
-    ? [...flash, ...common]
-    : common;
-  $('voice').replaceChildren(...vals.map((v) => new Option(v, v)));
-  if (vals.includes(selected)) $('voice').value = selected;
-}
-$('model').onchange = voiceList;
-voiceList();
-function status(s) {
-  $('status').textContent = s;
-}
-status('可导入 MP3 或生成音频。');
-function splitText(s) {
-  s = s.trim();
-  if (!s) return [];
-  if (typeof Intl.Segmenter === 'function') {
-    return Array.from(
-      new Intl.Segmenter('en', { granularity: 'sentence' }).segment(s),
-      (r) => r.segment.trim(),
-    ).filter(Boolean);
-  }
-  return (
-    s
-      .match(/[^.!?]+[.!?]+["”']*|[^.!?]+$/g)
-      ?.map((s) => s.trim())
-      .filter(Boolean) || [s]
-  );
-}
-function reset() {
-  rows = splitText($('lesson').value).map((text) => ({
-    text,
-    start: null,
-    end: null,
-  }));
-  pendingMarks = null;
-  $('alignment').textContent = '';
-  render();
-}
-function btn(label, fn) {
-  const b = document.createElement('button');
-  b.textContent = label;
-  b.onclick = fn;
-  return b;
-}
-function render() {
-  $('sentences').replaceChildren();
-  rows.forEach((r, i) => {
-    let d = document.createElement('div');
-    d.className = 'sentence';
-    let n = document.createElement('span');
-    n.textContent = String(i + 1).padStart(2, '0');
-    let content = document.createElement('div'),
-      t = document.createElement('div');
-    t.textContent = $('hide').checked ? 'Sentence ' + (i + 1) : r.text;
-    let times = document.createElement('div');
-    times.className = 'time';
-    times.textContent =
-      (r.start === null ? '—' : r.start.toFixed(2)) +
-      ' – ' +
-      (r.end === null ? '—' : r.end.toFixed(2)) +
-      ' s';
-    let c = document.createElement('div');
-    c.className = 'controls';
-    c.append(
-      btn('▶ 播放', () => playSegment(i)),
-      btn('设起点', () => mark(i, 'start')),
-      btn('设终点', () => mark(i, 'end')),
-    );
-    content.append(t, times, c);
-    d.append(n, content);
-    $('sentences').append(d);
-  });
-}
-function mark(i, k) {
-  if (!source || !Number.isFinite(audio.duration)) {
-    alert('请先加载音频');
-    return;
-  }
-  rows[i][k] = audio.currentTime;
-  rows[i][k + 'Manual'] = true;
-  try {
-    localStorage.setItem(
-      markKey(),
-      JSON.stringify(
-        rows.map((r) => [
-          r.startManual ? r.start : null,
-          r.endManual ? r.end : null,
-        ]),
-      ),
-    );
-  } catch {
-    $('alignment').textContent = '无法持久保存手动标记。';
-  }
-  render();
-}
-$('split').onclick = () => {
-  stop();
-  render();
-};
-$('hide').onchange = render;
-function stop() {
-  generation++;
-  clearTimeout(timer);
-  mode = 'idle';
-  segment = null;
-  audio.pause();
-}
-$('stop').onclick = stop;
-function playing() {
-  const token = generation;
-  audio
-    .play()
-    .then(() => {
-      if (mode !== 'segment' || token !== generation) return;
-      function check() {
-        if (token !== generation || mode !== 'segment' || audio.paused) return;
-        if (audio.currentTime >= segment.end) finishSegment();
-        else requestAnimationFrame(check);
-      }
-      check();
-    })
-    .catch(() => {
-      if (token !== generation) return;
-      mode = 'idle';
-      alert('浏览器阻止自动播放，请再次点击播放。');
-    });
-}
-function ready() {
-  if (!source) {
-    alert('请先导入或生成音频');
-    return false;
-  }
-  return true;
-}
-function startWhole(n) {
-  if (!ready()) return;
-  stop();
-  mode = 'whole';
-  remain = n;
-  audio.currentTime = 0;
-  playing();
-}
-$('whole').onclick = () => startWhole(1);
-$('twice').onclick = () => startWhole(2);
-$('speed').onchange = () => (audio.playbackRate = Number($('speed').value));
-function playSegment(i) {
-  if (!ready()) return;
-  if (!Number.isFinite(audio.duration) || !audio.duration) {
-    $('alignment').textContent = '音频时长尚不可用，请等待加载完成或重新导入。';
-    return;
-  }
-  let r = rows[i];
-  if (
-    r.start === null ||
-    r.end === null ||
-    r.end <= r.start ||
-    r.end > audio.duration + 0.1
-  ) {
-    alert('此句缺少有效时间戳，请手动设置起止点或生成带时间戳的音频。');
-    return;
-  }
-  stop();
-  mode = 'segment';
-  segment = { ...r };
-  remain = Number($('repeat').value);
-  audio.currentTime = r.start;
-  playing();
-}
-function finishSegment() {
-  if (mode !== 'segment' || !segment) return;
-  audio.pause();
-  if (--remain <= 0) {
-    mode = 'idle';
-    return;
-  }
-  mode = 'gap';
-  let token = generation;
-  timer = setTimeout(() => {
-    if (token !== generation) return;
-    mode = 'segment';
-    audio.currentTime = segment.start;
-    playing();
-  }, 650);
-}
-audio.addEventListener('timeupdate', () => {
-  if (
-    mode === 'segment' &&
-    segment &&
-    !audio.paused &&
-    audio.currentTime >= segment.end
-  )
-    finishSegment();
-});
-audio.addEventListener('ended', () => {
-  if (mode === 'segment') {
-    finishSegment();
-    return;
-  }
-  if (mode === 'whole' && --remain > 0) {
-    let token = generation;
-    timer = setTimeout(() => {
-      if (token !== generation) return;
-      audio.currentTime = 0;
-      playing();
-    }, 5000);
-  } else mode = 'idle';
-});
-function markKey() {
-  return (
-    'studio.marks.' +
-    JSON.stringify([
-      source.name,
-      source.blob?.size,
-      source.blob?.lastModified,
-      $('lesson').value.trim(),
-    ])
-  );
-}
-function highlight() {
-  const index = rows.findIndex(
-    (r) =>
-      r.start != null &&
-      r.end != null &&
-      audio.currentTime >= r.start &&
-      audio.currentTime < r.end,
-  );
-  const list = $('sentences');
-  const old = list.querySelector('.current');
-  const next = audio.ended ? null : list.children[index];
-  if (old !== next) {
-    old?.classList.remove('current');
-    next?.classList.add('current');
-  }
-}
-audio.addEventListener('timeupdate', highlight);
-audio.addEventListener('seeked', highlight);
-audio.addEventListener('ended', highlight);
-audio.addEventListener('loadedmetadata', () => {
-  if (!source) return;
-  const count = rows.filter((r) => r.start != null && r.end > r.start).length;
-  $('alignment').textContent = source.timed
-    ? '阿里云时间戳 · ' +
-      count +
-      ' / ' +
-      rows.length +
-      ' 句可播放。缺失的句子可手动标记。'
-    : count
-      ? '已恢复手动标记。'
-      : '此音频没有时间戳，可手动标记或点击生成按钮重新合成。';
-});
-function setAudio(value, name, isBlob, retain = false, timing = null) {
-  if (!retain) {
-    if (timing?.length) rows = timing.map((r) => ({ ...r }));
-    else reset();
-  }
-  stop();
-  if (objectUrl) URL.revokeObjectURL(objectUrl);
-  objectUrl = isBlob ? URL.createObjectURL(value) : null;
-  source = { url: objectUrl || value, name, blob: isBlob ? value : null };
-  audio.src = source.url;
-  audio.playbackRate = Number($('speed').value);
-  if (!retain && !timing)
-    rows.forEach((r) => {
-      r.startManual = r.endManual = false;
-      r.start = null;
-      r.end = null;
-    });
-  expectedAudio = name;
-  $('alignment').textContent = '正在读取音频…';
-  if (retain)
-    for (const r of rows) {
-      r.startManual = r.start != null;
-      r.endManual = r.end != null;
-    }
-  else
-    try {
-      const saved = JSON.parse(localStorage.getItem(markKey()));
-      if (saved?.length === rows.length)
-        rows.forEach((r, i) => {
-          for (const [j, k] of ['start', 'end'].entries()) {
-            if (Number.isFinite(saved?.[i]?.[j])) {
-              r[k] = saved[i][j];
-              r[k + 'Manual'] = true;
-            }
-          }
-        });
-    } catch {}
-  render();
-}
-$('file').onchange = () => {
-  let f = $('file').files[0];
-  if (!f) return;
-  let retain = !!pendingMarks && pendingMarks.name === f.name;
-  if (retain) rows = pendingMarks.rows;
-  else if (pendingMarks) alert('文件名与课件记录不一致，未恢复时间标记。');
-  pendingMarks = null;
-  setAudio(f, f.name, true, retain);
-};
-function endpoint() {
-  let b = $('base').value.trim().replace(/\/+$/, '');
-  if (
-    !/^https:\/\/[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com\/api\/v1$/i.test(b)
-  )
-    throw Error('请填写北京业务空间的完整 DashScope Base URL');
-  return b + '/services/audio/tts/SpeechSynthesizer';
-}
-function safeAudioURL(raw) {
-  let u = new URL(raw);
-  if (
-    !['http:', 'https:'].includes(u.protocol) ||
-    !/(^|\.)aliyuncs\.com$/i.test(u.hostname) ||
-    u.username ||
-    u.password
-  )
-    throw Error('返回的音频地址不是预期的阿里云域名');
-  if (u.protocol === 'http:') u.protocol = 'https:';
-  return u.href;
-}
-// API synthesis blocks can contain several sentences, or only part of one.
-function letters(text) {
-  return String(text ?? '')
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]/gu, '');
-}
-function sentenceTiming(text, blocks) {
-  let cursor = 0;
-  const rows = splitText(text).map((sentence) => {
-    const from = cursor;
-    cursor += letters(sentence).length;
-    return { text: sentence, from, to: cursor, start: null, end: null };
-  });
-  const original = letters(text);
-  const spans = [];
-  let offset = 0;
-  for (const block of blocks) {
-    const words = [...block.words.values()].sort(
-      (a, b) => a.begin_time - b.begin_time || a.end_time - b.end_time,
-    );
-    const spoken = words.map((w) => letters(w.text)).join('');
-    const raw = block.text || (blocks.length === 1 ? text : '');
-    const content =
-      letters(raw) ||
-      spoken ||
-      (block === blocks.at(-1) ? original.slice(offset) : '');
-    const base = original.indexOf(content, offset);
-    if (!content || base < 0) continue;
-    offset = base + content.length;
-    const add = (from, to, w) => {
-      if (to > from)
-        spans.push({
-          from: base + from,
-          to: base + to,
-          start: w.begin_time / 1000,
-          end: w.end_time / 1000,
-        });
-    };
-    // Prefer matching the actual words so punctuation and spaces need no timestamps.
-    if (spoken === content) {
-      let pos = 0;
-      for (const w of words) {
-        const end = pos + letters(w.text).length;
-        add(pos, end, w);
-        pos = end;
-      }
-    } else {
-      // Normalized readings (numbers, abbreviations) may differ from the original.
-      for (const w of words) {
-        const a = w.begin_index,
-          b = w.end_index;
-        if (
-          Number.isInteger(a) &&
-          Number.isInteger(b) &&
-          a >= 0 &&
-          b > a &&
-          b <= raw.length
-        )
-          add(
-            letters(raw.slice(0, a)).length,
-            letters(raw.slice(0, b)).length,
-            w,
-          );
-      }
-    }
-    // A whole block is usable only when its boundaries match sentence boundaries.
-    if (
-      words.length &&
-      rows.some((r) => r.from === base) &&
-      rows.some((r) => r.to === offset)
-    ) {
-      spans.push({
-        from: base,
-        to: offset,
-        start: words[0].begin_time / 1000,
-        end: words.at(-1).end_time / 1000,
-      });
-    }
-  }
-  let previous = 0;
-  return rows.map(({ text, from, to }) => {
-    const first = spans.find((w) => w.from === from && w.to <= to);
-    const last = spans.findLast((w) => w.to === to && w.from >= from);
-    if (!first || !last || first.start < previous || last.end <= first.start)
-      return { text, start: null, end: null };
-    previous = last.end;
-    return { text, start: first.start, end: last.end };
-  });
-}
-// DashScope sends one JSON data line per event, independent of network chunk boundaries.
-async function readSpeech(response, text) {
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  const chunks = [],
-    sentences = new Map();
-  let buffer = '',
-    finished = false,
-    index = 0;
-  function consume(line) {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    const event = JSON.parse(data);
-    const out = event.output;
-    if (!out || event.code)
-      throw Error(event.message || event.code || '合成失败');
-    if (out.type?.startsWith('sentence-')) {
-      index = out.sentence?.index ?? index;
-      if (!sentences.has(index))
-        sentences.set(index, { text: '', words: new Map() });
-      const row = sentences.get(index);
-      if (out.original_text?.trim()) row.text = out.original_text.trim();
-      for (const word of out.sentence?.words || []) {
-        const { begin_time: a, end_time: b } = word;
-        if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b <= a)
-          continue;
-        // Some events repeat the words already received.
-        row.words.set(
-          JSON.stringify([a, b, word.text, word.begin_index]),
-          word,
-        );
-      }
-      if (out.type === 'sentence-synthesis' && out.audio?.data) {
-        chunks.push(
-          Uint8Array.from(atob(out.audio.data), (c) => c.charCodeAt(0)),
-        );
-      }
-      if (out.type === 'sentence-end') {
-        status('已合成 ' + sentences.size + ' 段…');
-        index++;
-      }
-    }
-    finished = out.finish_reason === 'stop';
-  }
-  try {
-    while (!finished) {
-      const { value, done } = await reader.read();
-      buffer += value || '';
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop();
-      for (const line of lines) {
-        consume(line);
-        if (finished) break;
-      }
-      if (done) {
-        if (!finished) consume(buffer);
-        break;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  if (!finished || !chunks.length)
-    throw Error('音频流未完整返回，未覆盖原音频。');
-  const blocks = [...sentences.values()];
-  const timing = sentenceTiming(text, blocks);
-  const wordBlocks = blocks.map((b) => ({
-    text: b.text,
-    words: [...b.words.values()],
-  }));
-  return { blob: new Blob(chunks, { type: 'audio/mpeg' }), timing, wordBlocks };
-}
-function timingMatchesText(item) {
-  const lines = splitText($('lesson').value);
-  return (
-    lines.length === item.timing?.length &&
-    lines.every((line, i) => line === item.timing[i].text)
-  );
-}
-let restoreVersion = 0;
-function completeTiming(item) {
-  return (
-    timingMatchesText(item) &&
-    item.timing?.length &&
-    item.timing.every((r) => r.start !== null && r.end > r.start)
-  );
-}
-async function callTTS(kind) {
-  if (kind === 'whole') {
-    clearTimeout(delay);
-    restoreVersion++;
-  }
-  let controls = [$('probe'), $('sample'), $('generate')];
-  controls.forEach((b) => (b.disabled = true));
-  try {
-    const isProbe = kind === 'probe',
-      key = $('key').value.trim();
-    let text =
-      kind === 'whole'
-        ? $('lesson').value.trim()
-        : 'Hello! What a beautiful day.';
-    if (!text) throw Error('文章为空');
-    const payload = requestBody(text, kind === 'whole'),
-      before = source;
-    if (!isProbe) {
-      const cached = await cache(payload).catch(() => null);
-      if (!matches(kind, payload, before)) return;
-      if (
-        cached &&
-        (kind === 'sample' ||
-          completeTiming(cached) ||
-          !confirm(
-            '缓存音频缺少逐句时间戳。是否重新合成？可能产生费用。取消即可使用现有音频。',
-          ))
-      ) {
-        attach(kind, cached);
-        status('已加载本地缓存，无需调用 API。');
-        return;
-      }
-      if (!key) throw Error('请填写 API Key');
-    }
-    const url = endpoint();
-    status('正在请求阿里…');
-    let resp;
-    try {
-      resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + (isProbe ? 'invalid-cors-test-key' : key),
-          'Content-Type': 'application/json',
-          ...(kind === 'sample' ? {} : { 'X-DashScope-SSE': 'enable' }),
-        },
-        body: payload,
-        redirect: 'error',
-        credentials: 'omit',
-      });
-    } catch (e) {
-      throw Error(
-        '浏览器未能读取 API 响应。可能是 CORS、网络、当前 HTML 查看器或证书限制；此结果不能单独证明一定是 CORS。原始错误：' +
-          e.message,
-      );
-    }
-
-    if (isProbe) {
-      status(
-        '浏览器能够读取该测试响应（HTTP ' +
-          resp.status +
-          '）。无有效密钥的探测不能保证正式调用或音频下载也能通过。',
-      );
-      return;
-    }
-    let blob, remote, timing, wordBlocks;
-    if (
-      !resp.ok ||
-      kind === 'sample' ||
-      resp.headers.get('content-type')?.includes('application/json')
-    ) {
-      const result = await resp.json();
-      if (!resp.ok || !result.output?.audio?.url || kind === 'whole')
-        throw Error(
-          'API ' +
-            resp.status +
-            ' ' +
-            (result.code || '') +
-            ' ' +
-            (result.message || '没有收到流式音频'),
-        );
-      remote = safeAudioURL(result.output.audio.url);
-      try {
-        const f = await fetch(remote, { credentials: 'omit' });
-        if (f.ok) blob = await f.blob();
-      } catch {}
-    } else {
-      ({ blob, timing, wordBlocks } = await readSpeech(resp, text));
-    }
-    const item = {
-      timing,
-      wordBlocks,
-      blob: blob?.size ? blob : null,
-      name:
-        'English_' +
-        JSON.parse(payload).input.voice +
-        '_' +
-        Date.now() +
-        '.mp3',
-    };
-    let message = '音频下载受限，仅可尝试在线播放，未缓存。';
-    if (item.blob) {
-      try {
-        await cache(payload, item);
-        message = '音频已保存在本地浏览器。';
-      } catch {
-        message = '浏览器无法保存音频，请手动下载。';
-      }
-    }
-    if (kind === 'whole' && !completeTiming(item))
-      message += ' 缺少完整时间戳，可换用支持时间戳的音色或手动标记。';
-    if (matches(kind, payload, before)) attach(kind, item, remote);
-    else message += ' 内容或设置已改变，未替换播放器。';
-    status(message);
-  } catch (e) {
-    status(e.message);
-  } finally {
-    controls.forEach((b) => (b.disabled = false));
-  }
-}
-$('probe').onclick = () => callTTS('probe');
-$('sample').onclick = () => callTTS('sample');
-$('generate').onclick = () => callTTS('whole');
-function dl(blob, name) {
-  let u = URL.createObjectURL(blob),
-    a = document.createElement('a');
-  a.href = u;
-  a.download = name;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(u), 30000);
-}
-$('download').onclick = async () => {
-  if (!ready()) return;
-  if (source.blob) {
-    dl(source.blob, source.name);
-    return;
-  }
-  try {
-    let r = await fetch(source.url, { credentials: 'omit' });
-    if (!r.ok) throw Error();
-    dl(await r.blob(), source.name);
-  } catch (e) {
-    alert('跨域限制阻止下载。可在浏览器中打开音频后使用系统保存。');
-    window.open(source.url, '_blank', 'noopener,noreferrer');
-  }
-};
-function updateQuestions() {
-  qs = $('questions')
-    .value.split(/\n/)
-    .filter((s) => s.trim())
-    .map((s) => {
-      let p = s.split('|');
-      return { q: p.shift().trim(), a: p.join('|').trim() };
-    });
-  qi = 0;
-  renderQ();
-}
-function renderQ() {
-  let q = qs[qi],
-    d = $('qa');
-  d.replaceChildren();
-  $('prevQ').disabled = qi <= 0;
-  $('nextQ').disabled = qi >= qs.length - 1;
-  if (!q) return;
-  let p = document.createElement('p');
-  p.className = 'muted';
-  p.textContent = 'Question ' + (qi + 1) + ' / ' + qs.length;
-  let question = document.createElement('h2');
-  question.textContent = q.q;
-  let ans = document.createElement('p');
-  ans.textContent = q.a || '无参考答案';
-  ans.hidden = true;
-  d.append(
-    p,
-    question,
-    btn('显示 / 隐藏参考答案', () => (ans.hidden = !ans.hidden)),
-    ans,
-  );
-}
-$('updateQ').onclick = updateQuestions;
-$('prevQ').onclick = () => {
-  qi--;
-  renderQ();
-};
-$('nextQ').onclick = () => {
-  qi++;
-  renderQ();
-};
-updateQuestions();
-$('saveLesson').onclick = () => {
-  dl(
-    new Blob(
-      [
-        JSON.stringify(
-          {
-            version: 1,
-            text: $('lesson').value,
-            speaking: $('speaking').value,
-            questions: $('questions').value,
-            rows,
-            audioName: expectedAudio,
-          },
-          null,
-          2,
-        ),
-      ],
-      { type: 'application/json' },
-    ),
-    'English_lesson_' + Date.now() + '.json',
-  );
-};
-$('restore').onclick = () => $('lessonFile').click();
-$('lessonFile').onchange = async () => {
-  try {
-    let f = $('lessonFile').files[0];
-    if (!f) return;
-    let d = JSON.parse(await f.text());
-    if (
-      d.version !== 1 ||
-      typeof d.text !== 'string' ||
-      typeof d.questions !== 'string' ||
-      !Array.isArray(d.rows)
-    )
-      throw Error('课件格式不正确');
-    $('speaking').value = typeof d.speaking === 'string' ? d.speaking : '';
-    $('lesson').value = d.text;
-    $('questions').value = d.questions;
-    reset();
-    let rr = d.rows.map((r) => ({
-      text: String(r.text),
-      start: Number.isFinite(r.start) ? r.start : null,
-      end: Number.isFinite(r.end) ? r.end : null,
-    }));
-    if (
-      rr
-        .map((r) => r.text)
-        .join('')
-        .replace(/\s/g, '') === d.text.replace(/\s/g, '') &&
-      d.audioName
-    ) {
-      pendingMarks = { name: d.audioName, rows: rr };
-      expectedAudio = d.audioName;
-      alert('已导入课件。请导入原音频 ' + d.audioName + ' 以恢复时间标记。');
-    }
-    stop();
-    audio.removeAttribute('src');
-    audio.load();
-    source = null;
-    updateQuestions();
-    saveDraft();
-    restoreAudio();
-  } catch (e) {
-    alert(e.message);
-  }
-};
-function requestBody(text, timed = false) {
-  return JSON.stringify({
-    model: $('model').value,
-    input: {
-      text,
-      voice: $('voice').value,
-      format: 'mp3',
-      sample_rate: 24000,
-      rate: Number($('rate').value),
-      ...(timed ? { word_timestamp_enabled: true } : {}),
-    },
-  });
-}
-
-const fields = ['model', 'voice', 'rate', 'lesson', 'questions', 'speaking'];
-function saveDraft() {
-  try {
-    localStorage.setItem(
-      'studio.draft',
-      JSON.stringify(Object.fromEntries(fields.map((id) => [id, $(id).value]))),
-    );
-  } catch {
-    $('notice').textContent = '浏览器无法保存课件。';
-  }
-}
-for (const id of ['base', 'key']) {
-  try {
-    $(id).value = localStorage.getItem('studio.' + id) || '';
-  } catch {}
-  $(id).oninput = () => {
-    try {
-      localStorage.removeItem('studio.' + id);
-      if ($(id).value) localStorage.setItem('studio.' + id, $(id).value);
-      $('saved').textContent = '已更新本地配置';
-    } catch {
-      $('saved').textContent = '无法更新本地配置，请检查浏览器设置。';
-    }
-  };
-}
-$('forget').onclick = () => {
-  for (const id of ['base', 'key']) {
-    $(id).value = '';
-    $(id).oninput();
-  }
-};
-try {
-  const draft = JSON.parse(localStorage.getItem('studio.draft'));
-  for (const id of fields)
-    if (typeof draft?.[id] === 'string') {
-      $(id).value = draft[id];
-      if (id === 'model') voiceList();
-    }
-} catch {}
-let database;
-function cache(payload, item) {
-  database ??= new Promise((resolve, reject) => {
-    const open = indexedDB.open('studio.audio', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('mp3');
-    open.onerror = open.onblocked = () => reject(Error('无法打开缓存'));
-    open.onsuccess = () => resolve(open.result);
-  });
-  return database.then(
-    (db) =>
-      new Promise((resolve, reject) => {
-        const tx = db.transaction('mp3', item ? 'readwrite' : 'readonly'),
-          store = tx.objectStore('mp3');
-        const req = item ? store.put(item, payload) : store.get(payload);
-        tx.oncomplete = () => resolve(req.result);
-        tx.onabort = () => reject(tx.error);
-      }),
-  );
-}
-function matches(kind, payload, before) {
-  return (
-    (kind === 'sample' || before === source) &&
-    payload ===
-      requestBody(
-        kind === 'sample'
-          ? 'Hello! What a beautiful day.'
-          : $('lesson').value.trim(),
-        kind === 'whole',
-      )
-  );
-}
-function attach(kind, { blob, name, timing, wordBlocks }, remote) {
-  if (kind === 'sample') {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = blob ? URL.createObjectURL(blob) : null;
-    preview.src = previewUrl || remote;
-    preview.hidden = false;
-  } else if (source?.name !== name) {
-    if (timing && !timingMatchesText({ timing })) {
-      timing = wordBlocks?.length
-        ? sentenceTiming($('lesson').value.trim(), wordBlocks)
-        : null;
-    }
-    const retain = pendingMarks?.name === name;
-    if (retain) rows = pendingMarks.rows;
-    pendingMarks = null;
-    setAudio(blob || remote, name, !!blob, retain, timing);
-    source.timed = !!timing?.length;
-    source.generated = true;
-  }
-}
-async function restoreAudio() {
-  const text = $('lesson').value.trim(),
-    payload = requestBody(text, true);
-  if (!text || source) return;
-  const version = ++restoreVersion;
-  const item =
-    (await cache(payload).catch(() => null)) ||
-    (await cache(requestBody(text)).catch(() => null));
-  if (version === restoreVersion && item && matches('whole', payload, null)) {
-    attach('whole', item);
-    status(
-      completeTiming(item)
-        ? '已恢复本地音频和时间戳。'
-        : '缓存音频缺少完整时间戳。点击生成按钮可重新合成（可能计费）。',
-    );
-  }
-}
-let delay;
-function changed(id) {
-  saveDraft();
-  if (id === 'questions') updateQuestions();
-  if (id === 'questions' || id === 'speaking') return;
-  if (id === 'lesson' || source?.generated) {
-    stop();
-    audio.removeAttribute('src');
-    audio.load();
-    source = null;
-    expectedAudio = '';
-    reset();
-  }
-  status(source ? '已保留导入音频。' : '没有可用音频时，请点击生成整篇音频。');
-  clearTimeout(delay);
-  delay = setTimeout(restoreAudio, 200);
-}
-for (const id of fields)
-  $(id).addEventListener($(id).tagName === 'SELECT' ? 'change' : 'input', () =>
-    changed(id),
-  );
-function sections(raw) {
-  const result = {};
-  let current;
-  for (const line of raw.split(/\r?\n/)) {
-    const clean = line
-      .replace(/[*#【】🎧🗣️❓]/gu, '')
-      .trim()
-      .replace(/^(?:(?:part|section)\s*)?[\d一二三]+[.、:：)\s]+/i, '');
-    const m = clean.match(
-      /^(听力原文|听力材料|原文|listening(?: passage| script| text)?|transcript|听力理解问题|听力问题|理解问题|问题|(?:listening |comprehension )?questions|口语(?:训练|练习|材料)(?:材料)?|speaking(?: practice| training)?)(?:\s*[（(][^）)]*[）)])?\s*(?:[:：]\s*(.*))?$/i,
-    );
-    if (m) {
-      current = /问题|questions/i.test(m[1])
-        ? 'questions'
-        : /口语|speaking/i.test(m[1])
-          ? 'speaking'
-          : 'lesson';
-      result[current] ??= [];
-      if (m[2]) result[current].push(m[2]);
-    } else if (current && !/^---+$/.test(line.trim()))
-      result[current].push(line);
-  }
-  return Object.fromEntries(
-    Object.entries(result)
-      .map(([k, v]) => [k, v.join('\n').trim()])
-      .filter(([, v]) => v),
-  );
-}
-for (const [button, target] of Object.entries({
-  all: null,
-  paste: 'lesson',
-  pasteQ: 'questions',
-  pasteS: 'speaking',
-})) {
-  $(button).onclick = async () => {
-    let raw;
-    try {
-      raw = await navigator.clipboard.readText();
-    } catch {
-      const box = $('manual');
-      box.hidden = false;
-      box.focus();
-      box.onpaste = (e) => {
-        e.preventDefault();
-        box.hidden = true;
-        applyPaste(e.clipboardData.getData('text/plain'));
-      };
-      return;
-    }
-    $('manual').hidden = true;
-    applyPaste(raw);
-  };
-  function applyPaste(raw) {
-    if (!raw?.trim()) return;
-    const parts = target ? { [target]: raw.trim() } : sections(raw);
-    for (const [id, value] of Object.entries(parts)) {
-      if ($(id).value !== value) {
-        $(id).value = value;
-        changed(id);
-      }
-    }
-    const names = Object.keys(parts).map(
-      (id) => ({ lesson: '原文', questions: '问题', speaking: '口语' })[id],
-    );
-    $('notice').textContent = names.length
-      ? '已导入 ' + names.join('、')
-      : '未识别标题，请使用各区的粘贴按钮。';
-  }
-}
-reset();
-updateQuestions();
-restoreAudio();
-</script></body></html>
+What would you do if you found an injured bird? | I would ask an adult for help and try to keep the bird safe.</textarea
+            ><label
+              >分开粘贴参考答案（每行一条）<textarea
+                id="answers"
+              ></textarea></label
+            ><button id="mergeAnswers">合并答案</button
+            ><button id="updateQ">更新问题</button>
+          </details>
+          <div id="qa"></div>
+          <div class="row">
+            <button id="prevQ">上一题</button><button id="nextQ">下一题</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>口语训练</h2>
+          <button id="pasteS">粘贴口语材料</button>
+          <details>
+            <summary>编辑口语问题与答案</summary>
+            <textarea
+              id="speaking"
+              aria-label="口语训练材料"
+              rows="6"
+            ></textarea>
+          </details>
+          <div id="oral"></div>
+          <button id="saveEdited" class="primary">保存课件修改</button>
+        </section>
+        <section class="panel">
+          <h2>练后反馈</h2>
+          <div id="quick"></div>
+          <button id="saveQuick">保存本次反馈</button>
+        </section>
+      </article>
+      <article id="daily" hidden>
+        <h1>每日训练</h1>
+        <section class="panel">
+          <h2>课后安排</h2>
+          <p class="muted">
+            从上课次日开始，练到下次上课当天。周四课后 2 天，周六课后 1
+            天，周日课后 4 天。
+          </p>
+          <label>上课日期<input id="planClassDate" type="date" /></label>
+          <div class="actions">
+            <button id="regularPlan">按平时课表安排</button>
+            <button id="vacationPlan">假期每天上课 · 只排次日</button>
+          </div>
+          <div id="planPreview" aria-live="polite"></div>
+          <p class="muted">
+            可直接调整开始日期和天数。点击「生成课件」才会调用模型。
+          </p>
+          <div id="dailyForm" class="grid"></div>
+          <div id="dailyVoice" class="grid"></div>
+          <p class="muted">
+            仅用于本次生成。多日或多篇会逐篇保存，每篇一次请求，格式错误最多重试一次。请先检查资料和费用，确认文字后再合成音频。
+          </p>
+          <div class="actions">
+            <button id="generateDaily" class="primary">生成课件</button
+            ><button id="previewContext">预览教学上下文</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>复制给 ChatGPT</h2>
+          <p class="muted">
+            预览首篇请求。编辑仅影响复制的文字，图片需另行附上。请检查私人信息。
+          </p>
+          <textarea
+            id="prompt"
+            rows="10"
+            placeholder="点击预览教学上下文"
+          ></textarea>
+          <div id="contextSize"></div>
+          <div class="actions">
+            <button id="copyPrompt">复制 Prompt</button
+            ><button data-view="studio">粘贴生成结果</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>最近一批课件</h2>
+          <div id="generated"></div>
+          <div id="batchTools" hidden>
+            <p>
+              请先核对各篇原文。按课件音色和语速依次合成，复用本地缓存，中断后可再次点击继续。
+            </p>
+            <button class="primary" id="batchSpeech">
+              确认本批文字并合成音频
+            </button>
+            <p id="batchStatus" role="status"></p>
+          </div>
+        </section>
+      </article>
+      <article id="memory" hidden>
+        <h1>学习档案</h1>
+        <section class="panel">
+          <h2>学生与教学偏好</h2>
+          <div id="student"></div>
+          <h2>长期复习</h2>
+          <div id="words"></div>
+          <div class="actions">
+            <button id="addWord">添加复习项</button
+            ><button id="saveProfile" class="primary">保存档案</button
+            ><button data-view="books">编辑教材进度</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>AI 教学助手</h2>
+          <p id="due"></p>
+          <textarea id="ask" placeholder="根据学习记录向助手提问"></textarea>
+          <div class="actions">
+            <button id="chat">发送问题</button
+            ><button id="consolidate">整理学习记忆</button>
+          </div>
+          <pre id="reply"></pre>
+        </section>
+        <section class="panel">
+          <h2>学习记录</h2>
+          <div class="grid">
+            <label>关键词<input id="searchEvents" type="search" /></label
+            ><label>日期<input id="eventDate" type="date" /></label
+            ><label>类型<select id="eventType"></select></label>
+          </div>
+          <div id="timeline"></div>
+        </section>
+      </article>
+      <article id="books" hidden>
+        <h1>教材与进度</h1>
+        <section class="panel">
+          <label>当前教材<select id="bookId"></select></label>
+          <div id="bookForm"></div>
+          <button id="saveBook" class="primary">保存教材与进度</button>
+        </section>
+        <section class="panel">
+          <h2>知识点与原文</h2>
+          <p>仅录入实际学习的内容。未核实的 AI 提取结果不会用于生成。</p>
+          <div id="material"></div>
+          <div class="actions">
+            <button id="saveMaterial" class="primary">保存知识点</button
+            ><button id="newMaterial">新建条目</button>
+          </div>
+          <label
+            >按单元、课次、页码或词汇检索<input id="bookSearch" type="search"
+          /></label>
+          <div id="bookList"></div>
+        </section>
+        <section class="panel">
+          <h2>教材 PDF</h2>
+          <p class="muted">
+            仅导入有权使用的教材。默认存于本机，按需读取所选页。AI
+            解析发送页面图片与提取文字，单独计费。
+          </p>
+          <input type="file" id="pdf" accept=".pdf" /><label
+            >已保存的文件<select id="pdfChoice"></select
+          ></label>
+          <div id="pages" class="grid"></div>
+          <div class="actions">
+            <button id="showPage">查看原页与文字</button
+            ><button id="parsePage">AI 分批解析所选页</button>
+          </div>
+          <canvas id="canvas" hidden></canvas>
+          <pre id="extracted"></pre>
+        </section>
+      </article>
+      <article id="classroom" hidden>
+        <h1>课堂记录</h1>
+        <section class="panel">
+          <div id="classForm"></div>
+          <button id="manualClass" class="primary">保存手动记录</button>
+        </section>
+        <section class="panel">
+          <h2>录音分析</h2>
+          <p id="selectedClass"></p>
+          <p>
+            请先取得孩子监护人和老师授权。音频发往百炼。开启云同步后，转写和报告将加密同步。请保持前台，失败后选择相同文件继续。
+          </p>
+          <label
+            >选择课堂录音（M4A、MP3、WAV）<input
+              id="recording"
+              type="file"
+              accept="audio/*,.m4a,.mp3,.wav,audio/mp4"
+          /></label>
+          <p id="recordStatus" role="status"></p>
+          <div id="audioOptions"></div>
+          <div class="actions">
+            <button id="analyze" class="primary">分析并保存</button
+            ><button id="planAfterClass">安排课后训练</button>
+          </div>
+          <pre id="classResult"></pre>
+        </section>
+        <section class="panel">
+          <h2>历史课堂</h2>
+          <div id="reports"></div>
+        </section>
+      </article>
+      <article id="options" hidden>
+        <h1>数据与设置</h1>
+        <section class="panel">
+          <h2>本机学习库</h2>
+          <p id="localInfo"></p>
+          <div id="pairSetup" hidden>
+            <h3 id="pairTitle">仅用通行密钥</h3>
+            <div id="pairIntro">
+              <p>
+                每台设备单独验证 Face ID、Windows Hello 或其他支持 PRF
+                的通行密钥。无需应用密码或恢复码。请尽快配对第二台设备。
+              </p>
+              <p>
+                <strong
+                  >如果所有设备都丢失通行密钥或本地网站数据，OneDrive
+                  和备份也无法帮你找回资料。</strong
+                >
+                同一家庭只创建一次。
+              </p>
+            </div>
+            <div id="pairChoices">
+              <button class="primary" id="pairCreate">
+                创建通行密钥家庭库
+              </button>
+              <button id="pairJoin">配对已有设备</button>
+            </div>
+            <div id="pairReceiver" hidden>
+              <p>
+                在这台新设备上，登录原设备使用的 Microsoft
+                个人账号。先在原设备完成家庭同步。两端请使用同一网址和应用 ID。
+              </p>
+              <label
+                >Microsoft 应用（客户端）ID<input
+                  id="pairClient"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <button id="pairLogin">登录或切换 Microsoft 账号</button>
+              <p id="pairAccount"></p>
+              <button class="primary" id="pairRequest">
+                验证本机通行密钥并生成配对码
+              </button>
+              <div id="pairTicket" hidden>
+                <p>
+                  请保持此页打开。在已解锁的原设备进入「设置 →
+                  批准新设备」，扫描下图或输入临时配对码。请勿分享或截图发送。
+                </p>
+                <canvas
+                  id="pairQR"
+                  aria-label="仅供原设备扫描的临时配对码"
+                ></canvas>
+                <code id="pairCode"></code>
+                <p>
+                  核对字符 <strong id="pairFingerprint"></strong> ·
+                  <span id="pairExpiry"></span> 前有效
+                </p>
+                <button class="primary" id="pairFinish">
+                  已在原设备批准，完成配对
+                </button>
+              </div>
+              <button id="pairCancel">取消配对</button>
+            </div>
+            <p role="status" id="pairStatus"></p>
+          </div>
+          <div id="pairApprove" hidden>
+            <h3>批准新设备</h3>
+            <p>
+              先连接 OneDrive
+              家庭同步。只批准你手中的新设备。批准后它能读取家庭资料和备份，无法使用本机
+              API Key。
+            </p>
+            <label
+              >扫描新设备上的二维码（拍照或选择图片）<input
+                id="pairPhoto"
+                type="file"
+                accept="image/*"
+                capture="environment"
+            /></label>
+            <label
+              >或输入新设备的临时配对码<input
+                id="pairInput"
+                maxlength="48"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+            /></label>
+            <button id="pairInspect">核对配对请求</button>
+            <div id="pairConfirm" hidden>
+              <p>
+                请确认两台设备的核对字符一致 <strong id="pairCompare"></strong>
+              </p>
+              <button id="pairAuthorize" class="primary">
+                字符一致，用通行密钥批准
+              </button>
+              <button id="pairReject">取消</button>
+            </div>
+            <p role="status" id="pairReport"></p>
+          </div>
+          <div id="localActive" hidden>
+            <p>
+              请保留两台能正常解锁的已配对设备。清除本站数据会丢失本机密钥。共享设备上能通过系统验证的人也可能查看资料和产生费用。
+            </p>
+            <details>
+              <summary>自动锁定时间</summary>
+              <label
+                >闲置分钟数<input
+                  id="idleMinutes"
+                  type="number"
+                  min="1"
+                  max="1440"
+                  value="15"
+              /></label>
+              <label
+                >最长会话分钟数<input
+                  id="maxMinutes"
+                  type="number"
+                  min="1"
+                  max="1440"
+                  value="60"
+              /></label>
+              <button id="saveLimits">保存锁定时间</button>
+            </details>
+          </div>
+          <details id="compatibility">
+            <summary>本机解锁兼容性</summary>
+            <p id="prfStatus" role="status"></p>
+          </details>
+        </section>
+        <section class="panel" id="devicePanel" hidden>
+          <h2>本机百炼密钥</h2>
+          <p id="deviceStatus" role="status"></p>
+          <p>
+            手机和电脑分别创建专用
+            Key。家庭库须通过通行密钥验证才能在本机加密保存，换浏览器或设备需单独配置。清除本机密钥不会停用百炼控制台中的密钥。
+          </p>
+          <label
+            >业务空间地址<input
+              id="workspaceURL"
+              type="url"
+              placeholder="https://ws-xxx.cn-beijing.maas.aliyuncs.com"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+          /></label>
+          <label
+            >本机 API Key<input
+              id="deviceKey"
+              type="password"
+              placeholder="填写新密钥"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+          /></label>
+          <div class="actions">
+            <button id="saveDevice" class="primary">加密保存或更换</button
+            ><button id="clearDevice">清除本机密钥</button>
+          </div>
+        </section>
+        <section class="panel" id="cloudPanel">
+          <h2>OneDrive 加密同步</h2>
+          <p>
+            可选。手机和电脑使用同一 Microsoft 个人账号、应用
+            ID。纯通行密钥库请由原设备批准配对。家庭库解锁后无需另填同步密码。同步档案、教材知识、反馈、课堂报告及转写、课件和用量。原始课堂录音和登录凭据不参与同步。
+          </p>
+          <details>
+            <summary>首次连接准备</summary>
+            <p>
+              在 Entra 注册支持个人账户的单页应用，添加委托权限
+              Files.ReadWrite.AppFolder。将以下地址注册为 SPA
+              重定向地址，每个使用的站点均需登记。
+            </p>
+            <code id="redirectURL"></code>
+          </details>
+          <label
+            >Microsoft 应用（客户端）ID<input
+              id="cloudClient"
+              placeholder="应用 ID，请勿填写密钥"
+              autocapitalize="off"
+              spellcheck="false"
+          /></label>
+          <button id="cloudLogin">登录 Microsoft 个人账号</button>
+          <p id="cloudAccount"></p>
+          <p>通行密钥解锁后自动使用家庭密钥。首次连接前请备份现有资料。</p>
+          <label
+            ><input type="checkbox" id="cloudPDF" />同步教材 PDF
+            和页面图，按需下载</label
+          >
+          <label
+            ><input
+              type="checkbox"
+              id="cloudAudio"
+            />同时同步未收藏的训练音频</label
+          >
+          <p>
+            收藏音频默认同步。取消勾选仅停止后续上传。云端保留历史版本和已上传附件，请留意容量并定期另存加密备份。
+          </p>
+          <div class="actions">
+            <button id="cloudUnlock" class="primary">连接家庭同步</button
+            ><button id="cloudNow">立即同步</button
+            ><button id="cloudStop">停止并清除本机授权</button>
+          </div>
+          <p id="cloudInfo" role="status"></p>
+          <div id="cloudIssues"></div>
+          <button id="offlineAudio">下载近 30 天及未来课件的云端音频</button>
+          <details>
+            <summary>本机同步历史</summary>
+            <pre id="cloudLog"></pre>
+          </details>
+        </section>
+        <section class="panel">
+          <h2>本地数据</h2>
+          <p id="storage"></p>
+          <p>
+            备份使用家庭密钥自动加密，只能在同一家庭已解锁的设备上恢复。请定期将完整备份另存到安全位置。
+          </p>
+          <div class="actions">
+            <button id="light">加密 JSON</button
+            ><button id="full" class="primary">加密完整 ZIP</button
+            ><button id="clean">清理未收藏音频</button>
+          </div>
+          <h3>初始档案与恢复</h3>
+          <p id="seedInfo" role="status"></p>
+          <button id="localSeed" hidden>重新读取本机初始档案</button>
+          <label
+            >选择私人初始档案 JSON 或家庭备份<input
+              type="file"
+              id="backupFile"
+              accept=".json,.zip,.enc"
+          /></label>
+          <pre id="summary"></pre>
+          <div class="actions" id="restoreActions" hidden>
+            <button id="merge">合并（保留现有记录）</button
+            ><button id="replace">覆盖恢复</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>阿里云百炼 · 模型与预算</h2>
+          <div id="settingsForm" class="grid"></div>
+          <p class="muted">
+            按模型填写人民币单价。input、output 为每百万 Token，characters
+            为每万字符。例如
+            {"模型名":{"input":1,"output":2}}。价格留空时费用未知。
+          </p>
+          <div class="actions">
+            <button class="primary" id="saveSettings">保存设置</button
+            ><button id="probeText">探测文本跨域</button
+            ><button id="probeOmni">探测 Omni 跨域</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>API 用量</h2>
+          <input type="date" id="usageDate" />
+          <p id="costs"></p>
+          <p class="muted">
+            基础目标 ¥35–43，提醒
+            ¥35、40、45、50。按已记录用量估算，未知项未计入，不代表账单或硬限额。
+          </p>
+          <div id="usageList"></div>
+        </section>
+      </article>
+    </main>
+    <script src="vendor/fflate.js"></script>
+    <script src="core.js"></script>
+    <script src="storage.js"></script>
+    <script src="provider.js"></script>
+    <script src="player.js"></script>
+    <script src="app.js"></script>
+    <script src="classroom.js"></script>
+    <script src="mobile.js"></script>
+    <script src="sync.js"></script>
+    <script src="onedrive.js"></script>
+    <script src="security.js"></script>
+    <script src="vault.js"></script>
+    <script src="pairing.js"></script>
+  </body>
+</html>

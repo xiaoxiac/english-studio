@@ -1,0 +1,67 @@
+const prefix = 'english-studio-' + self.registration.scope;
+const version = prefix + 'v7.0';
+const assets = [
+  './',
+  'index.html',
+  'app.js',
+  'core.js',
+  'security.js',
+  'vault.js',
+  'pairing.js',
+  'player.js',
+  'storage.js',
+  'classroom.js',
+  'mobile.js',
+  'sync.js',
+  'onedrive.js',
+  'vendor/msal-browser.min.js',
+  'vendor/mediabunny.min.mjs',
+  'provider.js',
+  'style.css',
+  'icon.svg',
+  'icon-180.png',
+  'icon-192.png',
+  'icon-512.png',
+  'manifest.webmanifest',
+  'vendor/qr.js',
+  'vendor/jsqr.js',
+  'vendor/fflate.js',
+  'vendor/pdf.min.mjs',
+  'vendor/pdf.worker.min.mjs',
+];
+const urls = assets.map((path) => new URL(path, self.location.href).href);
+self.addEventListener('install', (e) =>
+  e.waitUntil(caches.open(version).then((c) => c.addAll(assets))),
+);
+self.addEventListener('activate', (e) =>
+  e.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith(prefix) && k !== version)
+            .map((k) => caches.delete(k)),
+        ),
+      ),
+  ),
+);
+self.addEventListener('fetch', (e) => {
+  if (
+    e.request.headers.has('authorization') ||
+    e.request.method !== 'GET' ||
+    !urls.includes(e.request.url)
+  )
+    return;
+  e.respondWith(
+    caches.open(version).then(async (cache) => {
+      try {
+        const res = await fetch(e.request);
+        if (res.ok) await cache.put(e.request, res.clone());
+        return res;
+      } catch {
+        return cache.match(e.request);
+      }
+    }),
+  );
+});
