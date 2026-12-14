@@ -22,11 +22,13 @@ on(
   'recording',
   () => {
     const f = $('recording').files[0];
+    $('recordStage').hidden = true;
+    $('audioOptions-consent').checked = false;
+    $('audioOptions-reupload').checked = false;
+    $('wholeOptions').open = false;
+    $('classResult').textContent = '';
     $('recordStatus').textContent = f
-      ? f.name +
-        ' · ' +
-        (f.size / 1048576).toFixed(1) +
-        ' MB · 确认日期及授权后再开始分析'
+      ? f.name + ' · ' + (f.size / 1048576).toFixed(1) + ' MiB · 请核对课堂日期'
       : '';
   },
   'change',

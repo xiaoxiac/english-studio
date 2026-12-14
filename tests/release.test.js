@@ -32,7 +32,7 @@ test('Pages release allowlist, CSP, credential scanner and dependency integrity'
   const files = readdirSync(work, { recursive: true });
   assert.ok(
     !files.some((f) =>
-      /issuer|tests|private|\.env|\.enc|seed\.json|\.map/.test(f),
+      /omni-lab|omni-.*\.bin|issuer|tests|private|\.env|\.enc|seed\.json|\.map/.test(f),
     ),
   );
   assert.equal(
@@ -72,11 +72,6 @@ test('Pages release allowlist, CSP, credential scanner and dependency integrity'
     assert.ok(!(failed.stdout + failed.stderr).includes(sample));
     writeFileSync(app, clean);
   }
-  const sample = join(work, 'omni-short.bin');
-  const original = readFileSync(sample);
-  appendFileSync(sample, 'tampered');
-  assert.match(build(work).stderr, /合成样本校验失败/);
-  writeFileSync(sample, original);
   appendFileSync(join(work, 'vendor', 'fflate.js'), '\n// altered');
   assert.match(build(work).stderr, /依赖校验失败/);
 });

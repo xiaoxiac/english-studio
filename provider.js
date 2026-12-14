@@ -58,7 +58,7 @@ function totals(rows, date) {
 }
 const acknowledged = new WeakSet();
 let inFlight = false;
-async function metered(info, signal, execute) {
+async function metered(info, signal, execute, prepare) {
   check(!inFlight, '有 API 请求进行中，请稍候再试');
   inFlight = true;
   const entry = {
@@ -106,6 +106,10 @@ async function metered(info, signal, execute) {
       acknowledged.add(signal);
     }
     signal.throwIfAborted();
+    // Ask about the budget before transferring personal recordings. Failed
+    // uploads must not appear as model calls.
+    if (prepare) await prepare();
+    signal.throwIfAborted();
     try {
       const result = await execute(entry);
       entry.success = true;
@@ -129,13 +133,15 @@ async function request(
   signal,
   sse = false,
   probe = false,
-  { audioSize = 0, resolveOss = false } = {},
+  { audioSize = 0, uploadConfig } = {},
 ) {
   check(
     url === endpoint(true) || url === endpoint(),
     '禁止向非当前业务空间发送凭据',
   );
-  const key = probe ? 'invalid-cors-test-key' : await access.token(signal);
+  const key = probe
+    ? 'invalid-cors-test-key'
+    : await access.token(signal, uploadConfig);
   check(url === endpoint(true) || url === endpoint(), '业务空间已更改，请重试');
   if (navigator.onLine === false) throw Error('设备当前离线，请联网后再试');
   try {
@@ -150,7 +156,7 @@ async function request(
         Authorization: 'Bearer ' + key,
         'Content-Type': 'application/json',
         ...(sse ? { 'X-DashScope-SSE': 'enable' } : {}),
-        ...(resolveOss ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}),
+        ...(uploadConfig ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}),
       },
       body,
     });
@@ -161,6 +167,8 @@ async function request(
       throw Error(
         '未收到可读取的百炼响应。请检查网络、业务空间地址和浏览器跨域限制',
       );
+    if (uploadConfig)
+      throw Error('整段分析未收到响应，可能已计费。请检查 VPN、代理和网络');
     const label = audioSize
       ? '音频请求（编码后约 ' + (audioSize / 1e6).toFixed(2) + ' MB）'
       : '百炼请求';
@@ -188,6 +196,12 @@ async function readChat(response, entry, signal) {
     throw error;
   }
 }
+function checkOutputLength(choice) {
+  check(
+    choice?.finish_reason !== 'length',
+    '模型输出达到上限，结果不完整。请调高输出上限或改用分段备用模式',
+  );
+}
 async function readChatBody(response, entry) {
   entry.requestId = response.headers.get('x-request-id');
   if (!response.ok)
@@ -198,6 +212,7 @@ async function readChatBody(response, entry) {
     const r = await response.json();
     entry.usage = r.usage;
     entry.requestId = r.id || entry.requestId;
+    checkOutputLength(r.choices?.[0]);
     return r.choices?.[0]?.message?.content;
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -222,6 +237,9 @@ async function readChatBody(response, entry) {
       check(!r.error, '模型处理失败');
       entry.usage = r.usage || entry.usage;
       entry.requestId = r.id || entry.requestId;
+      if (r.choices?.[0]?.finish_reason === 'length')
+        reader.cancel().catch(() => {});
+      checkOutputLength(r.choices?.[0]);
       raw += r.choices?.[0]?.delta?.content || '';
       if (r.choices?.[0]?.finish_reason === 'stop') ended = true;
     }
@@ -240,11 +258,16 @@ const provider = {
     seconds,
     validate = (v) => v,
     retries = 0,
+    whole,
   }) {
     const url = endpoint(true);
     check(model, '请配置任务模型');
     const audioInput = media.find((v) => v.type === 'input_audio');
     const params = JSON.parse(settings.params);
+    if (whole) {
+      check(!retries && !media.length, '整段录音不支持自动重发');
+      params.max_tokens = whole.limit;
+    }
     let correction = '';
     for (let n = 0; n <= retries; n++) {
       const text = prompt + correction;
@@ -260,7 +283,7 @@ const provider = {
         stream: true,
         stream_options: { include_usage: true },
       };
-      if (audioInput) {
+      if (audioInput || whole) {
         body.modalities = ['text'];
         delete body.response_format;
       } else if (!settings.noJSON)
@@ -286,12 +309,44 @@ const provider = {
             signal,
             false,
             false,
-            { audioSize: audioInput?.input_audio.data.length },
+            {
+              audioSize: audioInput?.input_audio.data.length,
+              uploadConfig: whole?.config,
+            },
           );
           if (audioInput && res.status === 413)
             throw Error('API HTTP 413，音频请求过大，请尝试短段上传');
-          return readChat(res, entry, signal);
+          if (!whole) return readChat(res, entry, signal);
+          // Never store raw audio response metadata or temporary URLs.
+          const info = {};
+          try {
+            const output = await readChat(res, info, signal);
+            check(
+              !/oss:\/\/|dashscope-instant\//i.test(output),
+              '模型返回了临时文件地址，已拒绝保存',
+            );
+            return output;
+          } finally {
+            entry.usage = Object.fromEntries(
+              [
+                'prompt_tokens',
+                'completion_tokens',
+                'input_tokens',
+                'output_tokens',
+              ]
+                .filter((k) => Number.isFinite(info.usage?.[k]))
+                .map((k) => [k, info.usage[k]]),
+            );
+          }
         },
+        whole &&
+          (async () => {
+            const input_audio = await whole.prepare();
+            body.messages[0].content = [
+              { type: 'input_audio', input_audio },
+              { type: 'text', text },
+            ];
+          }),
       );
       try {
         check(filled(result), '模型没有返回正文');

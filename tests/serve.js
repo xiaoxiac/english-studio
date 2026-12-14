@@ -5,7 +5,7 @@ export function serve(port = 0, seed = false) {
   const server = http.createServer(async (req, res) => {
     const path = req.url.split('?')[0].slice(1) || 'index.html';
     if (
-      !/^(index\.html|(?:core|sw|provider|storage|app|classroom|player|mobile|sync|onedrive|security|vault|pairing|omni-lab)\.js|omni-(short|long)\.bin|style\.css|manifest\.webmanifest|icon\.svg|icon-(?:180|192|512)\.png|vendor\/[\w.-]+\.(mjs|js))$/.test(
+      !/^(index\.html|(?:core|sw|provider|storage|app|classroom|recording-upload|player|mobile|sync|onedrive|security|vault|pairing)\.js|style\.css|manifest\.webmanifest|icon\.svg|icon-(?:180|192|512)\.png|vendor\/[\w.-]+\.(mjs|js))$/.test(
         path,
       ) &&
       !(
@@ -22,7 +22,6 @@ export function serve(port = 0, seed = false) {
       const body = await readFile(new URL('../' + path, import.meta.url));
       const type = {
         html: 'text/html',
-        bin: 'application/octet-stream',
         css: 'text/css',
         js: 'text/javascript',
         mjs: 'text/javascript',

@@ -760,15 +760,12 @@ body.initializing nav {
   display: none;
 }
 
-#omniLab .actions button {
-  flex: 1 1 auto;
+#recordStage {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
 }
-#labStatus {
-  color: var(--accent);
-  font-weight: 600;
-}
-#labResult {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
+#recordStatus {
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }

@@ -316,6 +316,7 @@ try {
     mimeType: 'audio/wav',
     buffer: Buffer.from(encoded, 'base64'),
   });
+  await ui('audioOptions-mode').selectOption('parts');
   await ui('audioOptions-model').selectOption('qwen3.5-omni-plus');
   await ui('probeRecording').click();
   await wait(() => $('recordProbeStatus').textContent.includes('HTTP 401'));

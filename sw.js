@@ -1,5 +1,5 @@
 const prefix = 'english-studio-' + self.registration.scope;
-const version = prefix + 'v7.6';
+const version = prefix + 'v7.7';
 const assets = [
   './',
   'index.html',
@@ -8,10 +8,10 @@ const assets = [
   'security.js',
   'vault.js',
   'pairing.js',
-  'omni-lab.js',
   'player.js',
   'storage.js',
   'classroom.js',
+  'recording-upload.js',
   'mobile.js',
   'sync.js',
   'onedrive.js',

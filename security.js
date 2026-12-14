@@ -126,7 +126,7 @@ function deviceAccess() {
             h.shortcut?.wrap === localHeader.shortcut?.wrap,
           '本机解锁配置已更新，请刷新',
         );
-        const entry = { workspace: address, cipher };
+        const entry = { workspace: address, cipher, revision: uid() };
         entry.credential = h.shortcut.credential;
         await atomic(['protection'], (s) =>
           s('protection').put(entry, 'bailian'),
@@ -149,7 +149,14 @@ function deviceAccess() {
     });
     await load();
   });
-  async function token(signal) {
+  async function configuration() {
+    const address = ready().workspace;
+    const entry = await rawRead('protection', 'get', 'bailian');
+    ensureUnlocked();
+    check(entry?.workspace === address, '本机配置已变更，请刷新后再试');
+    return { address, revision: entry.revision || 'original' };
+  }
+  async function token(signal, config) {
     const address = ready().workspace;
     const entry = await rawRead('protection', 'get', 'bailian');
     ensureUnlocked();
@@ -159,6 +166,12 @@ function deviceAccess() {
     );
     check(entry?.workspace === address, '本机配置已变更，请刷新后再试');
     ensureUnlocked();
+    if (config)
+      check(
+        config.address === address &&
+          config.revision === (entry.revision || 'original'),
+        '本机密钥已变更，请重新分析',
+      );
     const bytes = new Uint8Array(
       await decryptBytes(localKeys.api, context() + address, entry.cipher),
     );
@@ -172,6 +185,7 @@ function deviceAccess() {
   }
   return {
     ready,
+    configuration,
     load,
     token,
     forget: () => {
