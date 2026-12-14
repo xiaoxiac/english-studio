@@ -421,12 +421,25 @@ What would you do if you found an injured bird? | I would ask an adult for help 
         <h1>教材与进度</h1>
         <section class="panel">
           <label>当前教材<select id="bookId"></select></label>
+          <p class="muted">
+            当前进度只填最近实际学到的位置，例如「第 62
+            页」。跳页、旧进度、复习安排请放在历史资料中。页码不代表已掌握。
+          </p>
           <div id="bookForm"></div>
+          <p id="progressSource" class="muted"></p>
+          <details id="bookHistory" hidden>
+            <summary>查看以往进度</summary>
+            <div id="progressHistory"></div>
+          </details>
           <button id="saveBook" class="primary">保存教材与进度</button>
         </section>
         <section class="panel">
           <h2>知识点与原文</h2>
-          <p>仅录入实际学习的内容。未核实的 AI 提取结果不会用于生成。</p>
+          <p>
+            课堂分析和每日练习使用已核实的知识点，不会自动查找网上教材或阅读整本
+            PDF。当前页、近期、固定引用和相关词汇条目会优先使用。
+          </p>
+          <p id="materialSummary" class="muted"></p>
           <div id="material"></div>
           <div class="actions">
             <button id="saveMaterial" class="primary">保存知识点</button
@@ -480,6 +493,10 @@ What would you do if you found an injured bird? | I would ask an adult for help 
         <section class="panel">
           <h2>录音分析</h2>
           <p id="selectedClass"></p>
+          <label
+            >本节教材（与上方同步）<select id="recordCourse"></select
+          ></label>
+          <p id="courseNote" class="muted"></p>
           <p>
             请先取得监护人和老师授权。分析时请保持前台。开启同步后，转写和报告会加密同步，原录音不会同步。
           </p>
@@ -504,6 +521,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             <button id="analyze" class="primary">分析并保存</button
             ><button id="planAfterClass">安排课后训练</button>
           </div>
+          <div id="progressReview" hidden></div>
           <pre id="classResult"></pre>
         </section>
         <section class="panel">

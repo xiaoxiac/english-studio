@@ -1,5 +1,5 @@
 const prefix = 'english-studio-' + self.registration.scope;
-const version = prefix + 'v7.8';
+const version = prefix + 'v7.9';
 const assets = [
   './',
   'index.html',

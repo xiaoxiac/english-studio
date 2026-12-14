@@ -842,3 +842,20 @@ body.initializing nav {
 #pageRange {
   color: var(--accent);
 }
+
+#progressReview {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+#progressReview strong,
+#materialSummary {
+  color: var(--accent);
+}
+#progressHistory p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

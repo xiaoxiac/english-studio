@@ -176,6 +176,12 @@ async function refresh() {
   options($('dailyForm-courseId'), { '': '近期主教材', ...courses });
   options($('bookId'), { '': '＋ 添加教材', ...courses });
   options($('classForm-courseId'), { '': '未指定', ...courses });
+  options(
+    $('recordCourse'),
+    { '': '未指定 · 仅生成报告', ...courses },
+    $('classForm-courseId').value,
+  );
+  showCourseNote();
   const pending =
     state.profile.review?.filter((w) => w.status !== 'mastered') || [];
   $('reviewToday').textContent = pending.length
@@ -352,6 +358,14 @@ function recordCard(e) {
     );
     box.append(details);
   }
+  if (e.source === 'audio_analysis' && Array.isArray(e.analysis))
+    box.append(
+      action('核对教材进度', () => {
+        view('classroom');
+        reviewProgress(e);
+        $('progressReview').scrollIntoView({ block: 'center' });
+      }),
+    );
   if (e.recordingId)
     box.append(
       action('下载保留的录音', async () => {
@@ -855,6 +869,7 @@ on('regularPlan', () => applyPlan(false));
 on('vacationPlan', () => applyPlan(true));
 on('planAfterClass', () => {
   $('planClassDate').value = $('classForm-date').value || today();
+  $('dailyForm-courseId').value = $('classForm-courseId').value;
   applyPlan(false);
   view('daily');
 });

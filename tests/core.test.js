@@ -253,3 +253,98 @@ test('daily voice rotation exhausts each pool, avoids adjacent duplicates and fa
   }
   assert.throws(() => env.rotateVoices(['a', 'a'], 1, accent), /至少/);
 });
+
+test('recording progress requires matching teacher evidence of current coverage', () => {
+  function hint(text, page = 63, role = '老师', quote = text) {
+    return env.pageHint(
+      { currentPage: page, pageQuote: quote, pageUse: 'current' },
+      [{ transcript: [{ text, role, seconds: 20 }] }],
+    );
+  }
+  assert.ok(hint('Today we finished page sixty-three.').verified);
+  assert.ok(hint('我们今天学到了第六十三页。').verified);
+  assert.ok(hint('We completed page 63.').verified);
+  for (const text of [
+    'We reviewed page 63.',
+    'Tomorrow we will be reading page 63.',
+    'Your homework is on page 63.',
+    'We finished page 63 in the workbook.',
+    'We finished page 63 last week.',
+    'We did page 63 and 64.',
+    '我们今天复习了第63页。',
+    'Turn to page 63.',
+    'Today we finished. Open page 63.',
+    'We finished page 63 in another book.',
+    'We have not finished page 63.',
+    'Have we finished page 63?',
+  ])
+    assert.equal(hint(text).verified, false, text);
+  assert.equal(hint('We finished page 63.', 63, '学生').verified, false);
+  assert.equal(hint('We finished page 63.', 65).verified, false);
+  assert.equal(
+    hint('We finished page 63.', 63, '老师', 'We finished page 64.').verified,
+    false,
+  );
+  assert.equal(env.pageHint({}, []).verified, false);
+  const pageQuote = 'We finished page 63.';
+  assert.equal(
+    env.pageHint({ currentPage: 63, pageUse: 'current', pageQuote }, [
+      {
+        transcript: [
+          { role: '老师', text: pageQuote },
+          { role: '老师', text: 'Now we are reading page 64.' },
+        ],
+      },
+    ]).verified,
+    false,
+  );
+  const legacy = env.buildContext(
+    { books: [{ id: 'legacy', progress: 'old record 20 to 24' }] },
+    cfg,
+  );
+  assert.equal(legacy.progress[0].progress, '');
+  assert.match(legacy.progress[0].progressSource, /待核对/);
+  const event = {
+    eventDate: cfg.date,
+    pageHint: hint('We finished page 63.'),
+    courseId: 'book',
+  };
+  const book = { id: 'book', progress: '第 62 页' };
+  assert.equal(env.autoPageReason(book, event, []), '');
+  for (const change of [
+    { id: 'wrong' },
+    { progress: 'p58~62, notes' },
+    { progress: '第 64 页' },
+    { progress: 'p1' },
+    { progressDate: '2026-01-11' },
+  ])
+    assert.ok(env.autoPageReason({ ...book, ...change }, event, []));
+  assert.ok(env.autoPageReason(book, { ...event, enteredPage: '72' }, []));
+  assert.ok(
+    env.autoPageReason(book, event, [
+      { courseId: 'book', type: 'classroom_analysis', eventDate: '2026-01-11' },
+    ]),
+  );
+});
+test('current printed page keeps verified content eligible beyond the newest three entries', () => {
+  const books = [
+    { id: 'book', progress: '第 62 页' },
+    ...[68, 67, 66, 65, 63, 62].map((page) => ({
+      page: String(page),
+      courseId: 'book',
+      text: 'Page ' + page,
+      verificationStatus: 'parent_confirmed',
+    })),
+    {
+      courseId: 'book',
+      page: '62',
+      text: 'unverified',
+      verificationStatus: 'pending',
+    },
+  ];
+  const { material } = env.buildContext({ books }, cfg);
+  assert.ok(material.some((b) => b.text === 'Page 62'));
+  assert.ok(
+    !material.some((b) => b.text === 'unverified' || b.text === 'Page 65'),
+  );
+});

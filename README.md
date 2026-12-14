@@ -114,6 +114,9 @@ What would you do? | I would ask an adult for help. | Why?
 
 ## 上下文与用量
 
+- **教材进度**只填最近实际学到的印刷页码，例如 62。原来混有历史文字的进度会显示在「查看以往进度」，留空保存其他字段不会删除原文。填写当前页后可查看旧值和更新来源。未讲的页、跳页、复习安排写进历史资料，需影响练习的要求另存为家长反馈。
+- **录音更新进度**在「课堂 → 录音分析」核对上课日期并选本节教材。新报告会尝试提取本节实际学到的页码，并与教师转写原句核对。未选教材、原记录为范围、复习或作业、旧课、后退、前进超过 10 页、手填与录音不符等情况，保留原进度并请家长核对。转写可能有误，可通过「查看教材 / 纠正」修改。历史课堂可点击「核对教材进度」，仅使用已有转写，不重复调用模型。按「安排课后训练」会带入课堂所选教材。
+- **教材取材**保存 PDF 不会触发模型调用。仅「AI 分批解析所选页」会逐页发出图片和提取文字。核实条目后，课堂报告和每日训练会优先使用当前页、近期、固定及词汇相关条目。不会自动阅读整本 PDF 或搜索互联网教材。每日课件可额外发送明确勾选附图的已选页面。可用「预览教学上下文」核对首篇实际选取的文字材料。进度只提供位置，不能代替教材内容。
 - 默认取完整档案、主教材进度、最近的已核实原文和重点匹配条目、最近 3–5 份有效课堂、14 天反馈、长期偏好、少量更早反馈、近期课件和当天有效要求。跳过待补充记录，按上次练习顺序轮换未解决项。不会根据书名或页码填补知识点。30K 输入是软目标，按字符粗估，较长的相关教材和家长反馈会保留。生成记录含引用、配置与调用用量。
 - 文本、视觉和 Omni 使用 `/compatible-mode/v1/chat/completions`，流式返回并请求 usage。默认每日与综合报告为 qwen4-max，音频候选为 qwen3.8-omni-flash 和 qwen3.5-omni-plus，视觉为 qwen3.7-plus。可改模型与采样参数。初始关闭思考，max_tokens 为 6000。文本要求 JSON Object，可关闭兼容选项，Omni 用提示约束和本地校验。TTS 沿用 `/api/v1/services/audio/tts/SpeechSynthesizer` 及 SSE 字词时间戳，默认 qwen-audio-3.1-tts-flash / Abby_v3.1，朗读指令可留空。
 - 百炼 [模型列表](https://help.aliyun.com/zh/model-studio/models)、[Qwen4-Max](https://help.aliyun.com/zh/model-studio/qwen4-max)、[思考模式](https://help.aliyun.com/zh/model-studio/deep-thinking)、[结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)、[语音合成](https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide) 和 [价格](https://help.aliyun.com/zh/model-studio/model-pricing) 供配置前核对。

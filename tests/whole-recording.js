@@ -143,6 +143,18 @@ try {
           observation: '学习',
           inference: '未知',
         };
+        if (t.mode === 'page' || t.mode === 'homework') {
+          const quote =
+            t.mode === 'page'
+              ? 'Today we finished page 63.'
+              : 'Tomorrow we will be reading page 64.';
+          Object.assign(report, {
+            pageUse: 'current',
+            currentPage: t.mode === 'page' ? '63' : '64',
+            pageQuote: quote,
+          });
+          output.transcript.push({ role: '老师', text: quote, seconds: 0.8 });
+        }
         if (t.mode !== 'missing') output.report = report;
         const chunk = {
           ...info,
@@ -255,6 +267,71 @@ try {
   await page.check('#audioOptions-compare');
   assert.match(await start('ok'), /报告已保存/);
   assert.deepEqual(await counts(), [10, 9, 9, 2]);
+  await page.click('nav [data-view="books"]');
+  await page.fill('#bookForm-name', 'Test book');
+  await page.fill('#bookForm-progress', '第 62 页');
+  await page.click('#saveBook');
+  await page.waitForFunction(
+    () => !!$('bookId').value && !$('saveBook').disabled,
+  );
+  const bookId = await page.inputValue('#bookId');
+  await page.click('nav [data-view="classroom"]');
+  await page.selectOption('#recordCourse', bookId);
+  assert.equal(await page.inputValue('#classForm-courseId'), bookId);
+  await page.uncheck('#audioOptions-compare');
+  await select(4);
+  assert.match(await start('page'), /报告已保存/);
+  assert.match(await page.textContent('#progressReview'), /录音自动更新/);
+  assert.equal(await page.inputValue('#bookForm-progress'), '第 63 页');
+  assert.match(await page.textContent('#progressHistory'), /第 62 页/);
+  await page.click('#planAfterClass');
+  assert.equal(await page.inputValue('#dailyForm-courseId'), bookId);
+  await page.click('nav [data-view="classroom"]');
+  await select(5);
+  await start('homework');
+  assert.equal(await page.inputValue('#bookForm-progress'), '第 63 页');
+  assert.equal(await page.inputValue('#progressReview input'), '');
+  await page.fill('#progressReview input', '64');
+  await page.click('#progressReview .primary');
+  await page.waitForFunction(() => $('bookForm-progress').value === '第 64 页');
+  assert.match(await page.textContent('#progressReview'), /家长核对/);
+  assert.match(await start('homework'), /历史分析/);
+  assert.equal(await page.evaluate(() => state.books[0].history.length), 2);
+  await page.selectOption('#recordCourse', '');
+  await select(6);
+  await start('page');
+  assert.equal(await page.inputValue('#progressReview select'), '');
+  assert.equal(await page.inputValue('#bookForm-progress'), '第 64 页');
+  assert.equal(await page.evaluate(() => state.books[0].history.length), 2);
+  await page.evaluate(async () => {
+    await put('textbooks', {
+      id: 'legacy-book',
+      name: 'Legacy',
+      progress: 'last recorded 20–24, skipped a chapter',
+    });
+    await refresh();
+    $('bookId').value = 'legacy-book';
+    await selectBook();
+  });
+  await page.click('nav [data-view="books"]');
+  assert.equal(await page.inputValue('#bookForm-progress'), '');
+  assert.match(await page.textContent('#progressHistory'), /skipped a chapter/);
+  await page.click('#saveBook');
+  await page.waitForFunction(() => !$('saveBook').disabled);
+  assert.match(
+    await page.evaluate(
+      async () => (await get('textbooks', 'legacy-book')).progress,
+    ),
+    /skipped a chapter/,
+  );
+  await page.fill('#bookForm-progress', '25');
+  await page.click('#saveBook');
+  await page.waitForFunction(() => !$('saveBook').disabled);
+  assert.equal(await page.inputValue('#bookForm-progress'), '第 25 页');
+  assert.match(await page.textContent('#progressHistory'), /skipped a chapter/);
+  console.log(
+    'PASS confirmed teacher page, manual correction, retained history, replay guard and no unselected book updates',
+  );
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
   assert.deepEqual(errors, []);
   console.log(

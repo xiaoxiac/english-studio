@@ -20,8 +20,8 @@ function setupClassroom() {
     name: '教材名称',
     edition: '版本 / 分册',
     level: '级别',
-    progress: '当前进度（包含跳页说明）',
-    notes: ['历史资料及书目', 'area'],
+    progress: '当前进度（只填最近学到哪一页）',
+    notes: ['历史资料、跳页与书目', 'area'],
     supplement: ['仅作补充资源', 'checkbox'],
   });
   form('material', {
@@ -76,6 +76,17 @@ function setupClassroom() {
     review: '复习与预习',
     notes: ['补充说明与分析重点', 'area'],
   });
+  for (const id of ['recordCourse', 'classForm-courseId'])
+    on(
+      id,
+      () => {
+        $(id === 'recordCourse' ? 'classForm-courseId' : 'recordCourse').value =
+          $(id).value;
+        showCourseNote();
+      },
+      'change',
+    );
+
   form('audioOptions', {
     mode: [
       '上传方式',
@@ -140,9 +151,224 @@ function clearMaterial() {
     source: '家长录入',
   });
 }
+function showCourseNote() {
+  const book = state.books?.find((b) => b.id === $('recordCourse').value);
+  $('courseNote').textContent = book
+    ? '当前进度 · ' +
+      (book.progress && !printedPage(book.progress)
+        ? '原记录待核对'
+        : book.progress || '未填写') +
+      '。仅在老师转写原话与本节页码一致时自动更新，有疑问时请核对。'
+    : '请选本节实际使用的教材。未指定时不会自动更新进度。';
+}
+function showBookHistory(book) {
+  const past = [];
+  let last = book?.progress;
+  for (const old of [...(book?.history || [])].reverse()) {
+    if (old.progress && old.progress !== last)
+      past.push(
+        el('p', [old.progressDate, old.progress].filter(Boolean).join(' · ')),
+      );
+    last = old.progress;
+  }
+  const legacy = book?.progress && !printedPage(book.progress);
+  const field = $('bookForm-progress');
+  field.placeholder = legacy ? '待核对 · 留空保留原进度' : '例如 第 62 页';
+  if (legacy) field.value = '';
+  if (legacy) {
+    past.unshift(el('p', '原进度（尚未整理） · ' + book.progress));
+  }
+  $('bookHistory').hidden = !past.length;
+  $('progressHistory').replaceChildren(...past);
+  $('progressSource').textContent = legacy
+    ? '原进度包含文字或范围。请填写最近实际学到的单页并保存，旧值将留在下方记录中。'
+    : [book?.progressDate, book?.progressSource].filter(Boolean).join(' · ');
+}
+function updateProgressField(book) {
+  if (book.id !== $('bookId').value || cloud.bookDirty) return;
+  $('bookForm-progress').value = book.progress;
+  showBookHistory(book);
+}
+// Compare the current record inside the same encrypted transaction as the
+// version and timeline write. Never overwrite a newer edit from another tab.
+async function applyPage(event, book, page, automatic) {
+  check(book && !book.courseId && page, '请核对教材和印刷页码');
+  check(!cloud.bookDirty, '请先保存教材页未提交的编辑，再核对进度');
+  const progress = '第 ' + page + ' 页';
+  let updated;
+  await transact(['textbooks', 'learningEvents'], 'readwrite', (s) => {
+    const b = s('textbooks').get(book.id);
+    const report = s('learningEvents').get(event.id);
+    report.onsuccess = () => {
+      const current = b.result,
+        latest = report.result;
+      check(
+        current &&
+          !current.courseId &&
+          current.progress === book.progress &&
+          current.updatedAt === book.updatedAt &&
+          current.name === book.name &&
+          latest &&
+          latest.eventDate === event.eventDate &&
+          latest.updatedAt === event.updatedAt &&
+          latest.courseId === event.courseId,
+        '教材或报告已更改，请刷新后再核对',
+      );
+      const source = automatic ? '录音自动更新' : '家长核对';
+      updated = versioned(current, {
+        ...current,
+        progress,
+        progressDate: event.eventDate || today(),
+        progressSource: source,
+        progressClass: event.id,
+      });
+      s('textbooks').put(updated);
+      s('learningEvents').put(
+        eventRecord(
+          'textbook_progress',
+          current.name + ' · ' + progress + ' · ' + source,
+          {
+            courseId: book.id,
+            eventDate: event.eventDate || today(),
+            relatedLessonId: event.id,
+            source: automatic ? 'recording_progress' : 'parent',
+            verificationStatus: automatic ? 'ai' : 'parent_confirmed',
+          },
+        ),
+      );
+      if (!latest.courseId)
+        s('learningEvents').put(
+          versioned(latest, { ...latest, courseId: book.id }),
+        );
+    };
+  });
+  await refresh();
+  updateProgressField(updated);
+  return updated;
+}
+function reviewProgress(event, reason = '') {
+  const panel = $('progressReview');
+  const hint = event.pageHint || pageHint({}, event.analysis || []);
+  const book = state.books.find((b) => b.id === event.courseId && !b.courseId);
+  const applied = book?.progressClass === event.id;
+  panel.hidden = false;
+  panel.replaceChildren(el('strong', (event.eventDate || '') + ' · 教材进度'));
+  if (hint.quote)
+    panel.append(
+      el(
+        'p',
+        '老师转写' +
+          (Number.isFinite(hint.seconds)
+            ? '（约 ' + Math.round(hint.seconds) + ' 秒）'
+            : '') +
+          '「' +
+          hint.quote +
+          '」',
+      ),
+    );
+  if (applied) {
+    panel.append(
+      el('p', book.name + ' · ' + book.progress + ' · ' + book.progressSource),
+      action('查看教材 / 纠正', async () => {
+        check(!cloud.bookDirty, '请先保存教材页的编辑');
+        $('bookId').value = book.id;
+        await selectBook();
+        view('books');
+        $('bookForm-progress').focus();
+      }),
+    );
+    return;
+  }
+  panel.append(
+    el('p', (reason || '请核对本节学到的印刷页码') + '。未改动教材进度。'),
+  );
+  const selector = el('select');
+  options(
+    selector,
+    {
+      '': '请选择教材',
+      ...Object.fromEntries(
+        state.books
+          .filter((b) => !b.courseId)
+          .map((b) => [
+            b.id,
+            [b.name, b.edition, b.level].filter(Boolean).join(' '),
+          ]),
+      ),
+    },
+    book?.id || '',
+  );
+  selector.disabled = !!book;
+  const title = el('label', '本节教材');
+  title.append(selector);
+  const before = el('p', null, 'muted');
+  let selected;
+  const display = () => {
+    selected = state.books.find((b) => b.id === selector.value && !b.courseId);
+    before.textContent = selected
+      ? '原进度 · ' + (selected.progress || '未填写')
+      : '';
+  };
+  selector.onchange = display;
+  display();
+  const label = el('label', '本节实际学到第几页？');
+  const input = el('input');
+  input.type = 'number';
+  input.inputMode = 'numeric';
+  input.min = 1;
+  input.max = 9999;
+  input.placeholder = '只填印刷页码，不确定可略过';
+  input.value = hint.page || '';
+  label.append(input);
+  const actions = el('div', null, 'actions');
+  const submit = action('确认更新进度', async () => {
+    const page = printedPage(input.value);
+    check(selected && page, '请选择教材并填写印刷页码');
+    if (
+      (event.eventDate < selected.progressDate ||
+        page < printedPage(selected.progress)) &&
+      !confirm('这可能把进度退回到较早的课堂或页码，仍要更新吗？')
+    )
+      return;
+    const result = await applyPage(event, selected, page, false);
+    $('classForm-courseId').value = selected.id;
+    $('recordCourse').value = selected.id;
+    showCourseNote();
+    reviewProgress(state.events.find((e) => e.id === event.id));
+    notify('已更新 ' + result.name + ' · ' + result.progress);
+  });
+  submit.className = 'primary';
+  actions.append(
+    submit,
+    action('暂不更新', () => {
+      panel.hidden = true;
+    }),
+  );
+  panel.append(title, before, label, actions);
+}
+async function updateFromRecording(event, book, canAuto) {
+  let reason = autoPageReason(book, event, state.events);
+  if (
+    !reason &&
+    (!canAuto ||
+      cloud.bookDirty ||
+      $('classForm-courseId').value !== event.courseId)
+  )
+    reason = '请核对教材或尚未保存的编辑';
+  if (!reason) {
+    try {
+      await applyPage(event, book, event.pageHint.page, true);
+    } catch {
+      reason = '报告已保存，进度更新未完成，请核对教材后重试';
+    }
+  }
+  reviewProgress(event, reason);
+}
 async function selectBook() {
   const id = $('bookId').value;
-  fill('bookForm', state.books.find((v) => v.id === id) || {});
+  const selected = state.books.find((v) => v.id === id);
+  fill('bookForm', selected || {});
+  showBookHistory(selected);
   clearMaterial();
   renderMaterials();
   const files = await transact('files', 'readonly', (s) =>
@@ -169,9 +395,25 @@ on('saveBook', async () => {
       ),
       '未修改',
     );
+  if (!book.progress && old?.progress && !printedPage(old.progress))
+    book.progress = old.progress;
+  if (book.progress !== old?.progress && book.progress) {
+    check(
+      printedPage(book.progress),
+      '请只填当前教材印刷页码，例如 62，跳页或历史说明请放入历史资料',
+    );
+    book.progress = '第 ' + printedPage(book.progress) + ' 页';
+  }
   const row = versioned(old, {
     ...old,
     ...book,
+    ...(book.progress !== old?.progress
+      ? {
+          progressDate: book.progress ? today() : '',
+          progressSource: book.progress ? '家长填写' : '',
+          progressClass: null,
+        }
+      : {}),
     id,
     updatedAt: now(),
     source: 'parent',
@@ -230,6 +472,26 @@ function editMaterial(b) {
 }
 function renderMaterials() {
   const id = $('bookId').value;
+  const pages = state.books.filter((b) => id && b.courseId === id);
+  const verified = pages.filter(
+    (b) => b.verificationStatus === 'parent_confirmed',
+  );
+  const page = printedPage(state.books.find((b) => b.id === id)?.progress);
+  $('materialSummary').textContent = id
+    ? '已核实 ' +
+      verified.length +
+      ' 条 · 待核实 ' +
+      (pages.length - verified.length) +
+      ' 条' +
+      (page
+        ? ' · 第 ' +
+          page +
+          ' 页' +
+          (verified.some((b) => printedPage(b.page) === page)
+            ? '已有已核实内容'
+            : '暂无已核实内容')
+        : '')
+    : '';
   const items = state.books
     .filter(
       (b) =>
@@ -651,14 +913,24 @@ on('probeRecording', async () => {
     status.textContent = safeMessage(error.message);
   }
 });
+const pageInstructions =
+  '只依据老师在本节转写中的原话判断本次实际学到的最后一页。禁止沿用历史进度、参考资料、教材知识点或家长输入猜测。排除复习、跳页、预习、作业、下次安排和不同书册。currentPage 仅填阿拉伯数字字符串，pageQuote 原样复制 transcript 中一条含页码的完整老师发言，不改写。仅明确学到且页码与本节所选教材一致时 pageUse 填 current，切换书册或教材不明填 uncertain，未知页码和原话用空字符串。';
 function classReportSchema() {
   return {
     ...Object.fromEntries(reportFields.map((k) => [k, '分析'])),
     suggestion: '长期档案更新建议',
+    currentPage: '',
+    pageQuote: '',
+    pageUse: 'uncertain',
   };
 }
 function validateClassReport(r) {
-  const report = { suggestion: evidenceText(r.suggestion) };
+  const report = {
+    suggestion: evidenceText(r.suggestion),
+    currentPage: printedPage(r.currentPage),
+    pageQuote: typeof r.pageQuote === 'string' ? r.pageQuote.slice(0, 500) : '',
+    pageUse: r.pageUse === 'current' ? 'current' : 'uncertain',
+  };
   for (const field of reportFields) {
     report[field] = evidenceText(r[field]);
     check(report[field], '综合报告缺少「' + field + '」');
@@ -678,7 +950,8 @@ function wholePrompt(seconds, v, ctx, single) {
     seconds.toFixed(3) +
     '，无法确认填 null。没有可辨语音时用空数组并说明原因。' +
     (single
-      ? '结合教材和历史生成中文教学报告，report 内各项必须为字符串。'
+      ? '结合教材和历史生成中文教学报告，report 内各项必须为字符串。' +
+        pageInstructions
       : '观察与推测用简短字符串分别表述，关注' +
         reportFields.join('、') +
         '。') +
@@ -693,6 +966,10 @@ async function analyzeRecording(signal) {
     v = values('classForm');
   check(file && opts.consent, '请选择录音并确认授权');
   const whole = opts.mode === 'whole';
+  $('progressReview').hidden = true;
+  const selectedBook = state.books.find(
+    (b) => b.id === v.courseId && !b.courseId,
+  );
   if (whole)
     check(
       file.size > 0 && file.size <= 1e9,
@@ -723,6 +1000,7 @@ async function analyzeRecording(signal) {
     }
     $('classResult').textContent = old.content;
     recordingStage(4, '已加载历史分析');
+    reviewProgress(old, '历史报告仅供核对');
     notify('已加载历史分析');
     return;
   }
@@ -797,6 +1075,7 @@ async function analyzeRecording(signal) {
       signal,
       prompt:
         evidenceRules +
+        pageInstructions +
         '结合教材与历史生成中文报告。转写时间是全局秒，null 表示时间未知，禁止据此推定具体时间。观察时间需加片段起点。去除重叠重复，不假定各段角色编号一致。多模型时比较证据差异。只输出 JSON，所有值用字符串。\n' +
         stringify(classReportSchema()) +
         '\n' +
@@ -814,9 +1093,11 @@ async function analyzeRecording(signal) {
     source: 'audio_analysis',
     verificationStatus: 'ai',
     eventDate: v.date,
-    courseId: v.courseId,
+    courseId: v.courseId || old?.courseId || '',
     models: [...new Set([...(old?.models || []), ...models])],
     analysis: analyses,
+    pageHint: pageHint(value, analyses),
+    enteredPage: v.page,
     recordingId: opts.retain || old?.recordingId ? recordingId : null,
     suggestion: value.suggestion,
   });
@@ -825,9 +1106,11 @@ async function analyzeRecording(signal) {
     event.verificationStatus = old.verificationStatus;
     event.comparison = content;
   }
-  await put('learningEvents', versioned(old, event));
+  const saved = versioned(old, event);
+  await put('learningEvents', saved);
   $('classResult').textContent = content;
   await refresh();
+  await updateFromRecording(saved, selectedBook, !old);
   recordingStage(4, '报告已保存，可安排课后训练');
   $('planAfterClass').scrollIntoView({ block: 'center' });
   notify('报告已保存，建议核对后再使用');
@@ -836,6 +1119,8 @@ on('analyze', () =>
   run(async (signal) => {
     const controls = [
       $('recording'),
+      $('recordCourse'),
+      $('classForm-courseId'),
       ...$('audioOptions').querySelectorAll('input,select'),
     ];
     try {

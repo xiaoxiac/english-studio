@@ -352,6 +352,126 @@ function parseImport(raw) {
     speaking: p.speaking || '',
   };
 }
+// A page number locates a lesson. It never proves mastery or supplies page content.
+function printedPage(value) {
+  const match = /^(?:第\s*|p(?:age)?\.?\s*)?([1-9]\d{0,3})\s*页?$/i.exec(
+    String(value ?? '').trim(),
+  );
+  return match ? Number(match[1]) : null;
+}
+function spokenPage(text) {
+  const digits =
+    /(?:\bpage\s+([1-9]\d{0,3})\b|第?\s*([1-9]\d{0,3})\s*页)/i.exec(text);
+  if (digits) return Number(digits[1] || digits[2]);
+  const cn =
+    /第?([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])页/.exec(
+      text,
+    );
+  if (cn && !/[百千]/.test(text)) {
+    const n = (c) => '一二三四五六七八九'.indexOf(c) + 1;
+    const [a, b] = cn[1].split('十');
+    return b === undefined ? n(a) : (a ? n(a) : 1) * 10 + (b ? n(b) : 0);
+  }
+  const words = /\bpage\s+([a-z]+)(?:[- ]([a-z]+))?/i.exec(text.toLowerCase());
+  if (!words) return null;
+  const small =
+    'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(
+      ' ',
+    );
+  const tens =
+    'zero ten twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+  const low = small.indexOf(words[1]),
+    high = tens.indexOf(words[1]);
+  if (words[2] === 'hundred') return null;
+  if (low > 0) return low;
+  const unit = small.indexOf(words[2]);
+  return high >= 2 ? high * 10 + (unit > 0 && unit < 10 ? unit : 0) : null;
+}
+function pageHint(report, analyses) {
+  const quote =
+    typeof report?.pageQuote === 'string' ? report.pageQuote.trim() : '';
+  const page = printedPage(report?.currentPage);
+  const teacher = (row) => /^(老师|教师|teacher)$/i.test(row?.role);
+  const lines = analyses.map((a) =>
+    Array.isArray(a?.transcript)
+      ? a.transcript.filter(
+          (row) => teacher(row) && typeof row.text === 'string',
+        )
+      : [],
+  );
+  const same = lines.map((rows) =>
+    rows.find((row) => row.text.trim() === quote),
+  );
+  const found = same.find(Boolean);
+  // Only display quotations which are actually present in the saved transcript.
+  const possible =
+    found ||
+    lines
+      .flat()
+      .filter((row) => spokenPage(row.text))
+      .at(-1);
+  const words = possible?.text || '';
+  const number = spokenPage(words);
+  const hint = {
+    page: number,
+    quote: words.slice(0, 360),
+    seconds: possible?.seconds ?? null,
+  };
+  const ambiguous =
+    /作业|预习|复习|回顾|上节|之前|下[节次周一]|跳过|练习册|另一本|明天|昨天|将要|不要|还没|没有|不是|以前|课后|如果|打算|订正|回到|吗|[?？]|homework|preview|review|revise|workbook|another book|other book|practice book|yesterday|tomorrow|previous|last (?:time|week|class|lesson)|next|skip|going to|will|would|should|could|if\b|[’']ll\b|n[’']t\b|not\b|never|instead|start from/i;
+  const actual =
+    /(?:今天|本节|这节|我们|现在).{0,14}(?:学到|讲到|做到|读到|学完|完成|讲完|读完|做完|正在学)|\b(?:we(?:'ve| have| are|'re)?|today|now)\b.{0,25}\b(?:finished|covered|completed|reached|working on|reading|studied|did)\b/i;
+  const multiple =
+    /(?:\bpage\b|页).*(?:\bpage\b|页)|\d\s*(?:[-~–—～至到、,，]|and|or|to)\s*\d|(?:\band\b|\bor\b|\bto\b)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b/i;
+  if (!possible || ambiguous.test(words) || multiple.test(words))
+    return { ...hint, page: null, verified: false };
+  const verified =
+    report?.pageUse === 'current' &&
+    page === number &&
+    !!page &&
+    quote.length <= 360 &&
+    same.length > 0 &&
+    same.every(Boolean) &&
+    !lines.some((rows, i) =>
+      rows.slice(rows.indexOf(same[i]) + 1).some((row) => {
+        const later = spokenPage(row.text);
+        return later && later !== page && !ambiguous.test(row.text);
+      }),
+    ) &&
+    actual.test(quote) &&
+    !/[。.!！;；]\s*\S/.test(quote) &&
+    !/\b(?:open|turn to|please|let.s|go to)\b|翻到|打开|请看/i.test(quote);
+  return { ...hint, verified };
+}
+function autoPageReason(book, event, events) {
+  if (!book || book.courseId || book.id !== event.courseId)
+    return '请先核对本节教材';
+  if (!event.pageHint?.verified) return '录音没有足够明确的本节进度证据';
+  if (
+    !event.eventDate ||
+    event.eventDate > today() ||
+    (book.progressDate && event.eventDate < book.progressDate) ||
+    events.some(
+      (e) =>
+        e.courseId === book.id &&
+        ['classroom_analysis', 'textbook_progress'].includes(e.type) &&
+        e.eventDate > event.eventDate &&
+        e.verificationStatus !== 'pending',
+    )
+  )
+    return '请核对课堂日期，避免旧课覆盖新进度';
+  const before = printedPage(book.progress);
+  if (book.progress && !before) return '旧进度含文字或页码范围，请先核对';
+  if (before && event.pageHint.page <= before) return '页码未前进，可能在复习';
+  if (before && event.pageHint.page > before + 10)
+    return '跨度超过 10 页，请确认是否跳页';
+  if (
+    event.enteredPage &&
+    printedPage(event.enteredPage) !== event.pageHint.page
+  )
+    return '手填页码与录音结果需要核对';
+  return '';
+}
 const recentFirst = (a, b) =>
   (b.eventDate || b.date || '').localeCompare(a.eventDate || a.date || '') ||
   String(b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt);
@@ -438,6 +558,7 @@ function buildContext(
     .sort(recentFirst);
   const material = [];
   for (const course of courses) {
+    const currentPage = printedPage(course.progress);
     const entries = related.filter((b) => b.courseId === course.id);
     for (const b of entries) {
       const matches = targets.some((w) =>
@@ -446,6 +567,7 @@ function buildContext(
       const rank = entries.indexOf(b);
       if (
         rank >= 3 &&
+        !(currentPage && printedPage(b.page) === currentPage) &&
         !b.pinned &&
         (!matches ||
           entries
@@ -468,12 +590,24 @@ function buildContext(
   const context = {
     student,
     progress: courses.map(
-      ({ id, name, level, edition, progress, verificationStatus }) => ({
+      ({
         id,
         name,
         level,
         edition,
         progress,
+        progressDate,
+        progressSource,
+        verificationStatus,
+      }) => ({
+        id,
+        name,
+        level,
+        edition,
+        progress: printedPage(progress) ? progress : '',
+        progressDate,
+        progressSource:
+          progress && !printedPage(progress) ? '旧进度待核对' : progressSource,
         verificationStatus,
       }),
     ),

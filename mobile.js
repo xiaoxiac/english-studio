@@ -23,6 +23,7 @@ on(
   () => {
     const f = $('recording').files[0];
     $('recordStage').hidden = true;
+    $('progressReview').hidden = true;
     $('audioOptions-consent').checked = false;
     $('audioOptions-reupload').checked = false;
     $('wholeOptions').open = false;
