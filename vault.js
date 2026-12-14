@@ -531,6 +531,8 @@ function discardSession() {
   clearTimeout(cloudTimer);
   cloud.decisions.clear();
   audio.pause();
+  preview.pause();
+  releaseQuestionAudio();
   for (const url of [objectUrl, previewUrl]) if (url) URL.revokeObjectURL(url);
   source = objectUrl = previewUrl = null;
   document.body.hidden = true;

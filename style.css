@@ -1102,3 +1102,14 @@ body.initializing nav {
 #materialsPanel:has(#verifyPages:not([hidden])) {
   padding-bottom: 80px;
 }
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: var(--bg);
+  padding-top: max(14px, env(safe-area-inset-top));
+}
+html {
+  scroll-padding-top: var(--header-height, 100px);
+}

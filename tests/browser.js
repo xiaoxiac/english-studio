@@ -121,7 +121,7 @@ try {
   }
   await view('studio');
   await ui('raw').fill(
-    '## Listening Text\nHere we go.\n## Questions\nWhere? | Home.\n## Speaking\nHow? | Walk. | Why?',
+    '## Listening Text\nHere we go.\n## Questions\nWhere? | Here we go.\n## Speaking\nHow? | Walk. | Why?',
   );
   await ui('parse').click();
   await wait(() => state.lessons.length === 2);
@@ -302,9 +302,53 @@ try {
   await ui('generate').click();
   await wait(() => source?.timed && audio.duration > 0);
   assert.equal(await run(() => rows[0].end), 0.9);
+  await wait(
+    () =>
+      tasks.size === 0 && $('status').textContent.includes('问答音频已就绪'),
+  );
+  assert.equal(
+    await run(async () => !!(await cache(requestBody('Where?', true)))),
+    true,
+  );
+  assert.equal(
+    await run(async () => !!(await cache(requestBody('Why?', true)))),
+    true,
+  );
+  assert.equal(
+    await run(async () => !!(await cache(requestBody('Walk.', true)))),
+    true,
+  );
+  assert.equal(await run(() => answerReference('Here we go.').index), 0);
+  assert.deepEqual(
+    await run(() => {
+      const original = rows;
+      rows = [
+        { start: 0, end: 0.7 },
+        { start: 1, end: 1.5 },
+      ];
+      const early = sentencePlaybackStart(1);
+      rows[1].startManual = true;
+      const manual = sentencePlaybackStart(1);
+      rows = original;
+      return [early, manual];
+    }),
+    [0.84, 1],
+  );
+  await page.locator('#qa button').first().click();
+  await wait(() => !questionAudio.paused);
+  await page.locator('#qa details summary').click();
+  await page.locator('#qa details button').click();
+  await wait(() => !audio.paused && questionAudio.paused);
+  await ui('stop').click();
+  await run(() => window.scrollTo(0, 800));
+  await wait(
+    () =>
+      window.scrollY > 100 &&
+      document.querySelector('header').getBoundingClientRect().top === 0,
+  );
   await ui('generate').click();
   await wait(() => $('status').textContent.includes('缓存'));
-  assert.equal(ttsCalls, 1);
+  assert.equal(ttsCalls, 5);
   await ui('favorite').click();
   await wait(() => $('toast').textContent.includes('已收藏'));
   await ui('whole').click();
@@ -344,7 +388,7 @@ try {
   await page.locator('#generated button').click();
   assert.equal(await ui('lesson').inputValue(), 'A new day.');
   assert.match(await ui('oral').innerText(), /Tell me/);
-  assert.equal(ttsCalls, 1);
+  assert.equal(ttsCalls, 5);
   console.log(
     'PASS failed audio leaves inputs, independent generation, invalid JSON retry, player',
   );
@@ -759,11 +803,11 @@ try {
   await wait(
     () => tasks.size === 0 && $('batchStatus').textContent.includes('4 / 4'),
   );
-  assert.equal(ttsCalls, 5);
+  assert.equal(ttsCalls, 9);
   assert.deepEqual(spokenVoices.slice(-4), planned);
   await ui('batchSpeech').click();
   await wait(() => tasks.size === 0);
-  assert.equal(ttsCalls, 5);
+  assert.equal(ttsCalls, 9);
   assert.equal(
     await run(
       () =>
@@ -792,7 +836,7 @@ try {
     await openLesson(existing);
     if (!source?.blob) throw Error('offline cache unavailable');
   });
-  assert.equal(ttsCalls, 5);
+  assert.equal(ttsCalls, 9);
   await run(() => navigator.serviceWorker.ready.then(() => true));
   assert.ok(
     await page.evaluate(async (secret) => {

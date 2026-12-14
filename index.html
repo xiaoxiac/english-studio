@@ -166,34 +166,6 @@
           </details>
         </section>
         <section class="panel">
-          <h2>编辑课件</h2>
-          <button class="primary" id="all">一键粘贴 ChatGPT 素材</button>
-          <p class="muted">
-            请让 ChatGPT
-            用「听力原文」「听力问题」「口语训练」三个标题各占一行。问题每行一题，可用
-            | 分隔参考答案。只更新识别到的部分，无标题时请分开粘贴。
-          </p>
-          <textarea
-            id="manual"
-            hidden
-            rows="4"
-            aria-label="手动粘贴"
-            placeholder="请在这里按 Ctrl+V 或长按粘贴"
-          ></textarea>
-          <div id="notice" role="status"></div>
-          <label for="lesson">英文文章（可直接粘贴 ChatGPT 内容）</label
-          ><textarea id="lesson" rows="6">
-Last Saturday, Emma and her father went to a little park near their home. It was a beautiful morning, and the weather was warm and sunny. As they walked along the water, Emma noticed a little bird under a tree. It looked tired and couldn't fly. Her father said, "We need to be gentle and stay calm."</textarea
-          >
-          <div class="row">
-            <button id="split" class="primary">更新句子列表</button
-            ><button id="paste">只粘贴原文</button>
-          </div>
-          <p class="muted">
-            更新文章会清除当前时间标记；重新导入音频后请重新对齐。
-          </p>
-        </section>
-        <section class="panel">
           <h2>英语朗读</h2>
           <div class="row">
             <div>
@@ -222,7 +194,7 @@ Last Saturday, Emma and her father went to a little park near their home. It was
             ><button id="generate" class="primary">生成整篇音频和时间戳</button>
           </div>
           <p class="muted">
-            按原文、模型、音色和合成语速自动复用本地音频。未命中缓存时，试听和整篇生成会调用付费
+            整篇生成也会合成理解题、口语题、追问与需要单独朗读的答案。按文字、音色及语速复用本地音频。缺少缓存时调用付费
             API（如有免费额度则优先按账户规则抵扣）。测试使用固定短句。音色试听不会覆盖当前课件。请先在设置中配置百炼。
           </p>
           <audio id="preview" controls preload="metadata" hidden></audio>
@@ -230,6 +202,34 @@ Last Saturday, Emma and her father went to a little park near their home. It was
             页面脚本尚未启动。如果此文字一直不变，当前 HTML 查看方式可能禁用了
             JavaScript。
           </div>
+        </section>
+        <section class="panel">
+          <h2>编辑课件</h2>
+          <button class="primary" id="all">一键粘贴 ChatGPT 素材</button>
+          <p class="muted">
+            请让 ChatGPT
+            用「听力原文」「听力问题」「口语训练」三个标题各占一行。问题每行一题，可用
+            | 分隔参考答案。只更新识别到的部分，无标题时请分开粘贴。
+          </p>
+          <textarea
+            id="manual"
+            hidden
+            rows="4"
+            aria-label="手动粘贴"
+            placeholder="请在这里按 Ctrl+V 或长按粘贴"
+          ></textarea>
+          <div id="notice" role="status"></div>
+          <label for="lesson">英文文章（可直接粘贴 ChatGPT 内容）</label
+          ><textarea id="lesson" rows="6">
+Last Saturday, Emma and her father went to a little park near their home. It was a beautiful morning, and the weather was warm and sunny. As they walked along the water, Emma noticed a little bird under a tree. It looked tired and couldn't fly. Her father said, "We need to be gentle and stay calm."</textarea
+          >
+          <div class="row">
+            <button id="split" class="primary">更新句子列表</button
+            ><button id="paste">只粘贴原文</button>
+          </div>
+          <p class="muted">
+            更新文章会清除当前时间标记；重新导入音频后请重新对齐。
+          </p>
         </section>
         <section class="panel" id="listen">
           <h2>听力与逐句播放</h2>
@@ -273,7 +273,7 @@ Last Saturday, Emma and her father went to a little park near their home. It was
           </div>
           <button id="favorite">收藏 / 取消收藏音频</button>
           <p class="muted">
-            新音频按英文原文分句，使用阿里云字词时间戳。旧缓存需点击生成按钮重新合成一次，可能产生费用。可拖动播放器并点击「设起点」「设终点」微调。
+            自动分句播放会稍微提前起播，手动设置的起点照常使用。可拖动播放器并点击「设起点」「设终点」微调。
           </p>
           <div id="alignment" role="status"></div>
           <div id="sentences"></div>

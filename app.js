@@ -540,26 +540,17 @@ function startImported(raw) {
   displayMeta(active);
 }
 function oral() {
+  if ($('oral').contains(questionAudio)) releaseQuestionAudio();
   $('oral').replaceChildren();
-  for (const line of $('speaking').value.split('\n').filter(filled)) {
-    const [q, a, follow] = line.split('|').map((v) => v.trim());
-    const item = el('div', null, 'question'),
-      answer = el('p', a);
-    answer.hidden = true;
-    item.append(
-      el('p', q),
-      action('朗读', () => callTTS('sample', q)),
-    );
-    if (a)
+  for (const question of questionRows($('speaking').value)) {
+    const item = el('div', null, 'question');
+    item.append(el('p', question.q), soundButton('朗读问题', question.q));
+    if (question.follow)
       item.append(
-        action('参考回答', () => (answer.hidden = !answer.hidden)),
-        answer,
+        el('p', question.follow),
+        soundButton('朗读追问', question.follow),
       );
-    if (follow)
-      item.append(
-        el('p', follow),
-        action('朗读追问', () => callTTS('sample', follow)),
-      );
+    item.append(answerDetails(question.a));
     $('oral').append(item);
   }
 }
@@ -575,6 +566,7 @@ async function openLesson(l) {
   clearTimeout(delay);
   restoreVersion++;
   stop();
+  releaseQuestionAudio();
   audio.removeAttribute('src');
   source = null;
   audio.load();

@@ -2,6 +2,27 @@
 const $ = (id) => document.getElementById(id),
   audio = $('audio'),
   preview = $('preview');
+const header = document.querySelector('header');
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty(
+    '--header-height',
+    header.offsetHeight + 'px',
+  );
+}).observe(header);
+const questionAudio = document.createElement('audio');
+questionAudio.controls = true;
+questionAudio.preload = 'none';
+questionAudio.setAttribute('playsinline', '');
+questionAudio.setAttribute('aria-label', '问答朗读播放器');
+let questionAudioURL;
+function releaseQuestionAudio() {
+  questionAudio.pause();
+  questionAudio.removeAttribute('src');
+  questionAudio.load();
+  questionAudio.remove();
+  if (questionAudioURL) URL.revokeObjectURL(questionAudioURL);
+  questionAudioURL = null;
+}
 let rows = [],
   qs = [],
   qi = 0,
@@ -162,6 +183,8 @@ function stop() {
   mode = 'idle';
   segment = null;
   audio.pause();
+  preview.pause();
+  questionAudio.pause();
 }
 $('stop').onclick = stop;
 function playing() {
@@ -201,7 +224,16 @@ function startWhole(n) {
 $('whole').onclick = () => startWhole(1);
 $('twice').onclick = () => startWhole(2);
 $('speed').onchange = () => (audio.playbackRate = Number($('speed').value));
-function playSegment(i) {
+function sentencePlaybackStart(index) {
+  const current = rows[index];
+  if (current.startManual || !source?.timed) return current.start;
+  const previousEnd = rows[index - 1]?.end;
+  const earliest = Number.isFinite(previousEnd)
+    ? Math.min(current.start, previousEnd)
+    : 0;
+  return Math.max(0, earliest, current.start - 0.16);
+}
+function playSegment(i, referenceEnd) {
   if (!ready()) return;
   if (!Number.isFinite(audio.duration) || !audio.duration) {
     $('alignment').textContent = '音频时长尚不可用，请等待加载完成或重新导入。';
@@ -212,16 +244,19 @@ function playSegment(i) {
     r.start === null ||
     r.end === null ||
     r.end <= r.start ||
-    r.end > audio.duration + 0.1
+    (referenceEnd ?? r.end) > audio.duration + 0.1
   ) {
     alert('此句缺少有效时间戳，请手动设置起止点或生成带时间戳的音频。');
     return;
   }
   stop();
   mode = 'segment';
-  segment = { ...r };
-  remain = Number($('repeat').value);
-  audio.currentTime = r.start;
+  segment = {
+    start: sentencePlaybackStart(i),
+    end: Math.min(referenceEnd ?? r.end, audio.duration),
+  };
+  remain = referenceEnd === undefined ? Number($('repeat').value) : 1;
+  audio.currentTime = segment.start;
   playing();
 }
 function finishSegment() {
@@ -550,7 +585,8 @@ function completeTiming(item) {
     item.timing.every((r) => r.start !== null && r.end > r.start)
   );
 }
-async function callTTS(kind, question = '') {
+async function callTTS(kind) {
+  if (tasks.size) return notify('请先等待当前任务完成');
   const job = newTask();
   if (kind === 'whole') {
     clearTimeout(delay);
@@ -563,7 +599,7 @@ async function callTTS(kind, question = '') {
     let text =
       kind === 'whole'
         ? $('lesson').value.trim()
-        : question || 'Hello! What a beautiful day.';
+        : 'Hello! What a beautiful day.';
     if (!text) throw Error('文章为空');
     if (kind === 'whole' && active.id && active.text !== $('lesson').value) {
       if (!confirm('将使用修改后的原文合成，是否确认并保存？')) return;
@@ -571,9 +607,16 @@ async function callTTS(kind, question = '') {
     }
     const payload = requestBody(text, kind === 'whole'),
       before = source;
+    const qaInputs =
+      kind === 'whole' ? [$('questions').value, $('speaking').value] : null;
+    const stillCurrent = () =>
+      requestBody($('lesson').value.trim(), true) === payload &&
+      qaInputs.every(
+        (value, i) => value === $(i ? 'speaking' : 'questions').value,
+      );
     if (!isProbe) {
       const cached = await cache(payload).catch(() => null);
-      if (!matches(kind, payload, before, question)) return;
+      if (!matches(kind, payload, before)) return;
       if (
         cached &&
         (kind === 'sample' ||
@@ -583,7 +626,9 @@ async function callTTS(kind, question = '') {
           ))
       ) {
         attach(kind, cached);
-        status('已加载本地缓存，无需调用 API。');
+        status('已加载本地缓存。');
+        if (qaInputs)
+          await prepareQuestionAudio(qaInputs, stillCurrent, job.signal);
         return;
       }
     }
@@ -609,15 +654,17 @@ async function callTTS(kind, question = '') {
       payload,
       text,
       kind,
-      question,
       signal: job.signal,
     });
     let message = initial;
     if (kind === 'whole' && !completeTiming(item))
       message += ' 缺少完整时间戳，可换用支持时间戳的音色或手动标记。';
-    if (matches(kind, payload, before, question)) attach(kind, item, remote);
-    else message += ' 内容或设置已改变，未替换播放器。';
-    status(message);
+    if (matches(kind, payload, before)) {
+      attach(kind, item, remote);
+      status(message);
+      if (qaInputs)
+        await prepareQuestionAudio(qaInputs, stillCurrent, job.signal);
+    } else status(message + ' 内容或设置已改变，未替换播放器。');
   } catch (e) {
     status(safeMessage(e.message));
     showError(e);
@@ -654,24 +701,130 @@ $('download').onclick = async () => {
     window.open(source.url, '_blank', 'noopener,noreferrer');
   }
 };
+function questionRows(text) {
+  return text
+    .split('\n')
+    .map((line) => {
+      const [q, a, ...follow] = line.split('|').map((part) => part.trim());
+      return { q, a, follow: follow.join(' | ') };
+    })
+    .filter((row) => row.q);
+}
 function updateQuestions() {
-  qs = $('questions')
-    .value.split(/\n/)
-    .filter((s) => s.trim())
-    .map((s) => {
-      let p = s.split('|');
-      return {
-        q: p.shift().trim(),
-        a: p.shift()?.trim(),
-        follow: p.join('|').trim(),
-      };
-    });
+  qs = questionRows($('questions').value);
   qi = 0;
   renderQ();
+}
+// Require a literal, unique match in the article. Open-ended answers may
+// have no matching passage, so they use their own cached read-aloud.
+function answerReference(answer) {
+  if (!answer || !source || !timingMatchesText({ timing: rows })) return;
+  const words = (text) =>
+    text
+      .toLowerCase()
+      .replace(/’/g, "'")
+      .match(/[a-z0-9]+(?:'[a-z]+)?/g) || [];
+  const target = words(answer);
+  if (target.length < 2) return;
+  const tokens = rows.flatMap((row, index) =>
+    words(row.text).map((text) => ({ text, index })),
+  );
+  const matches = [];
+  for (let i = 0; i <= tokens.length - target.length; i++) {
+    if (target.every((word, j) => word === tokens[i + j].text)) matches.push(i);
+  }
+  if (matches.length !== 1) return;
+  const index = tokens[matches[0]].index;
+  const last = tokens[matches[0] + target.length - 1].index;
+  if (
+    !rows
+      .slice(index, last + 1)
+      .every((r) => Number.isFinite(r.start) && r.end > r.start)
+  )
+    return;
+  return { index, end: rows[last].end };
+}
+async function playSavedSpeech(text, button) {
+  const payload = requestBody(text, true);
+  const current = generation;
+  const item = await cache(payload);
+  if (
+    current !== generation ||
+    payload !== requestBody(text, true) ||
+    !localKeys ||
+    remainingTime() <= 0
+  )
+    return;
+  if (!item) return notify('请先点「生成整篇音频和时间戳」补齐问答音频');
+  if (!button.isConnected) return;
+  stop();
+  releaseQuestionAudio();
+  questionAudioURL = URL.createObjectURL(item.blob);
+  questionAudio.src = questionAudioURL;
+  button.after(questionAudio);
+  await questionAudio
+    .play()
+    .catch(() => notify('请点题目下方的播放器开始播放'));
+}
+function soundButton(label, text) {
+  return btn(label, (event) =>
+    playSavedSpeech(text, event.currentTarget).catch(showError),
+  );
+}
+function answerDetails(answer) {
+  const details = document.createElement('details');
+  const heading = document.createElement('summary');
+  heading.textContent = '参考答案';
+  const text = document.createElement('p');
+  text.textContent = answer || '无参考答案';
+  details.append(heading, text);
+  if (answer)
+    details.append(
+      btn('播放参考音频', (event) => {
+        const ref = answerReference(answer);
+        if (ref) playSegment(ref.index, ref.end);
+        else playSavedSpeech(answer, event.currentTarget).catch(showError);
+      }),
+    );
+  return details;
+}
+async function prepareQuestionAudio(inputs, stillCurrent, signal) {
+  if (!stillCurrent()) return;
+  const texts = new Set();
+  for (const input of inputs) {
+    for (const row of questionRows(input)) {
+      texts.add(row.q);
+      if (row.follow) texts.add(row.follow);
+      if (row.a && !answerReference(row.a)) texts.add(row.a);
+    }
+  }
+  if (!texts.size) return;
+  const needed = [];
+  for (const text of texts) {
+    const payload = requestBody(text, true);
+    if (!(await cache(payload))) needed.push({ text, payload });
+  }
+  if (!stillCurrent()) return;
+  for (const [index, clip] of needed.entries()) {
+    signal.throwIfAborted();
+    if (!stillCurrent()) return;
+    status('正在合成问答音频 ' + (index + 1) + ' / ' + needed.length + '…');
+    const result = await synthesize({
+      ...clip,
+      url: endpoint(),
+      kind: 'qa',
+      signal,
+    });
+    check(await cache(clip.payload), result.message);
+  }
+  status(
+    needed.length ? '整篇与问答音频已就绪。' : '已加载缓存，问答音频已就绪。',
+  );
 }
 function renderQ() {
   let q = qs[qi],
     d = $('qa');
+  if (d.contains(questionAudio)) releaseQuestionAudio();
   d.replaceChildren();
   $('prevQ').disabled = qi <= 0;
   $('nextQ').disabled = qi >= qs.length - 1;
@@ -681,17 +834,13 @@ function renderQ() {
   p.textContent = 'Question ' + (qi + 1) + ' / ' + qs.length;
   let question = document.createElement('h2');
   question.textContent = q.q;
-  let ans = document.createElement('p');
-  ans.textContent = q.a || '无参考答案';
-  ans.hidden = true;
-  d.append(
-    p,
-    question,
-    btn('朗读问题', () => callTTS('sample', q.q)),
-    document.createTextNode(q.follow),
-    btn('显示 / 隐藏参考答案', () => (ans.hidden = !ans.hidden)),
-    ans,
-  );
+  d.append(p, question, soundButton('朗读问题', q.q));
+  if (q.follow) {
+    const follow = document.createElement('p');
+    follow.textContent = q.follow;
+    d.append(follow, soundButton('朗读追问', q.follow));
+  }
+  d.append(answerDetails(q.a));
 }
 $('updateQ').onclick = updateQuestions;
 $('prevQ').onclick = () => {
@@ -767,13 +916,13 @@ function restoreDraft() {
   restoreAudio();
 }
 
-function matches(kind, payload, before, question) {
+function matches(kind, payload, before) {
   return (
     (kind === 'sample' || before === source) &&
     payload ===
       requestBody(
         kind === 'sample'
-          ? question || 'Hello! What a beautiful day.'
+          ? 'Hello! What a beautiful day.'
           : $('lesson').value.trim(),
         kind === 'whole',
       )
@@ -781,6 +930,7 @@ function matches(kind, payload, before, question) {
 }
 function attach(kind, { blob, name, timing, wordBlocks, id }, remote) {
   if (kind === 'sample') {
+    stop();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = blob ? URL.createObjectURL(blob) : null;
     preview.src = previewUrl || remote;
@@ -824,6 +974,7 @@ function changed(id) {
   if (id === 'speaking') oral();
   if (id === 'questions') updateQuestions();
   if (id === 'questions' || id === 'speaking') return;
+  releaseQuestionAudio();
   if (id === 'lesson' || source?.generated) {
     stop();
     audio.removeAttribute('src');
@@ -916,17 +1067,18 @@ function safeAudioURL(raw) {
   url.protocol = 'https:';
   return url.href;
 }
-async function synthesize({ url, payload, text, kind, question, signal }) {
+async function synthesize({ url, payload, text, kind, signal }) {
   let blob, remote, timing, wordBlocks;
   await metered(
     {
       model: JSON.parse(payload).model,
-      task: question ? '问题朗读' : kind === 'whole' ? '整篇朗读' : '音色试听',
+      task:
+        kind === 'qa' ? '问答朗读' : kind === 'whole' ? '整篇朗读' : '音色试听',
       characters: [...text].length,
     },
     signal,
     async (entry) => {
-      const resp = await request(url, payload, signal, kind === 'whole');
+      const resp = await request(url, payload, signal, kind !== 'sample');
       entry.requestId = resp.headers.get('x-request-id');
       if (
         !resp.ok ||
@@ -936,7 +1088,7 @@ async function synthesize({ url, payload, text, kind, question, signal }) {
         const result = await resp.json();
         entry.usage = result.usage;
         entry.requestId = result.request_id || entry.requestId;
-        if (!resp.ok || !result.output?.audio?.url || kind === 'whole')
+        if (!resp.ok || !result.output?.audio?.url || kind !== 'sample')
           throw Error(
             '语音合成 HTTP ' + resp.status + '，请核对模型、音色与权限',
           );
