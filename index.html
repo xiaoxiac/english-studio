@@ -52,6 +52,24 @@
         <span id="progress" role="status"></span
         ><button id="cancelJob" hidden>取消任务</button>
       </div>
+      <details id="jobs">
+        <summary id="jobTitle">任务中心</summary>
+        <p id="wakeInfo"></p>
+        <p class="muted">
+          长任务请保持页面在前台。切换应用或息屏可能中断，回到页面后检查进度。闲置和最长会话锁定仍然生效。已发出的请求可能计费。
+        </p>
+        <label
+          ><input
+            type="checkbox"
+            id="stayActive"
+            autocomplete="off"
+          />本次解锁期间，前台任务延缓闲置锁定</label
+        >
+        <p class="muted">
+          仅在私人设备使用。切到后台后恢复闲置计时，达到最长会话仍会锁定。
+        </p>
+        <div id="jobList"></div>
+      </details>
       <div id="toast" role="status" hidden></div>
       <article id="home">
         <div class="hero">
@@ -390,6 +408,10 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <h2>学生与教学偏好</h2>
           <div id="student"></div>
           <h2>长期复习</h2>
+          <p class="muted">
+            每次点「复习一次」后请保存档案，间隔依次为 1、3、7、14、30
+            天。掌握状态由家长确认。
+          </p>
           <div id="words"></div>
           <div class="actions">
             <button id="addWord">添加复习项</button
@@ -408,13 +430,43 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <pre id="reply"></pre>
         </section>
         <section class="panel">
+          <h2>阶段总结</h2>
+          <div class="grid">
+            <label
+              >周期<select id="periodType">
+                <option>周</option>
+                <option>月</option>
+                <option>学期</option>
+                <option>年</option>
+              </select></label
+            >
+            <label>截至日期<input id="periodEnd" type="date" /></label>
+          </div>
+          <p id="periodStats"></p>
+          <p class="muted">
+            按周一、月初、2 月或 9 月开学、年初起算。课件数量不代表已完成。AI
+            仅参考所选时段的部分记录，不发送录音或原始转写。
+          </p>
+          <button id="summarize">AI 起草总结（计费）</button>
+          <label
+            >总结与下一步安排<textarea
+              id="periodDraft"
+              rows="5"
+              placeholder="也可直接填写，不调用 AI"
+            ></textarea>
+          </label>
+          <button id="savePeriod">确认并存入档案</button>
+        </section>
+        <section class="panel">
           <h2>学习记录</h2>
           <div class="grid">
             <label>关键词<input id="searchEvents" type="search" /></label
             ><label>日期<input id="eventDate" type="date" /></label
             ><label>类型<select id="eventType"></select></label>
           </div>
+          <p class="muted" id="eventCount"></p>
           <div id="timeline"></div>
+          <button hidden id="moreEvents">再显示 30 条</button>
         </section>
       </article>
       <article id="books" hidden>
@@ -437,7 +489,8 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <h2>知识点与原文</h2>
           <p>
             课堂分析和每日练习使用已核实的知识点，不会自动查找网上教材或阅读整本
-            PDF。当前页、近期、固定引用和相关词汇条目会优先使用。
+            PDF。按当前页、前 5 页、固定与相关条目择优取材，后 2
+            页只供预习。未填写进度时请先选定页码或固定条目。
           </p>
           <p id="materialSummary" class="muted"></p>
           <div id="material"></div>
@@ -448,6 +501,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <label
             >按单元、课次、页码或词汇检索<input id="bookSearch" type="search"
           /></label>
+          <button id="verifyPages">确认勾选的知识点</button>
           <div id="bookList"></div>
         </section>
         <section class="panel">
@@ -474,11 +528,29 @@ What would you do if you found an injured bird? | I would ask an adult for help 
               编辑，核对后选「已核实」并保存知识点。教材进度需另行保存。
             </p>
           </details>
+          <label
+            >解析范围<select id="pdfMode">
+              <option value="selection">选定页面 · 最多 10 页</option>
+              <option value="range">单元或章节 · 按连续页数</option>
+              <option value="whole">整本书 · 从起始页到末页</option>
+            </select></label
+          >
           <div id="pages" class="grid"></div>
+          <label
+            >跳过 PDF 页（可选）<input
+              id="pdfSkip"
+              placeholder="如 1-4, 8, 21（封面、目录等）"
+          /></label>
           <p id="pageRange" class="muted" aria-live="polite"></p>
           <div class="actions">
             <button id="showPage">查看原页与文字</button
             ><button id="parsePage">AI 分批解析所选页</button>
+          </div>
+          <p id="pdfStatus" role="status"></p>
+          <div class="actions">
+            <button id="pausePdf" hidden>本页完成后暂停</button
+            ><button id="resumePdf" hidden>继续未处理页</button
+            ><button id="retryPdf" hidden>仅重试失败页</button>
           </div>
           <canvas id="canvas" hidden></canvas>
           <pre id="extracted"></pre>
@@ -526,6 +598,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
         </section>
         <section class="panel">
           <h2>历史课堂</h2>
+          <p class="muted">最近 30 条，更早记录请在「档案」按课堂记录筛选。</p>
           <div id="reports"></div>
         </section>
       </article>
@@ -743,18 +816,47 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <h2>本地数据</h2>
           <p id="storage"></p>
           <p>
-            备份使用家庭密钥自动加密，只能在同一家庭已解锁的设备上恢复。请定期将完整备份另存到安全位置。
+            下方两种家庭备份使用家庭密钥自动加密，只能在同一家庭已解锁的设备上恢复。请定期将完整备份另存到安全位置。
           </p>
           <div class="actions">
             <button id="light">加密 JSON</button
             ><button id="full" class="primary">加密完整 ZIP</button
             ><button id="clean">清理未收藏音频</button>
           </div>
+          <details id="portable">
+            <summary>应急导出 · 明文学生资料</summary>
+            <p>
+              任何拿到文件的人都能阅读孩子的资料。请保存到离线加密介质，避免自动上传网盘。建议每月另存
+              JSON，丢失所有通行密钥后可在新家庭导入。Markdown 仅供阅读。
+            </p>
+            <p>
+              含档案、反馈、课堂报告、阶段总结、教材进度、已核实知识点和课件文字。不含音频、图片、PDF、密钥或授权。
+            </p>
+            <p id="portableStatus"></p>
+            <label
+              ><input
+                type="checkbox"
+                id="withTranscript"
+                autocomplete="off"
+              />额外包含课堂转写（敏感）</label
+            >
+            <label
+              ><input
+                type="checkbox"
+                id="allowPlain"
+                autocomplete="off"
+              />我了解明文风险，仅本次导出</label
+            >
+            <div class="actions">
+              <button id="portableJson">验证并导出 JSON</button
+              ><button id="portableMd">验证并导出 Markdown</button>
+            </div>
+          </details>
           <h3>初始档案与恢复</h3>
           <p id="seedInfo" role="status"></p>
           <button id="localSeed" hidden>重新读取本机初始档案</button>
           <label
-            >选择私人初始档案 JSON 或家庭备份<input
+            >选择初始档案、应急 JSON 或家庭备份<input
               type="file"
               id="backupFile"
               accept=".json,.zip,.enc"
@@ -770,8 +872,9 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <div id="settingsForm" class="grid"></div>
           <p class="muted">
             按模型填写人民币单价。input、output 为每百万 Token，characters
-            为每万字符。例如
-            {"模型名":{"input":1,"output":2}}。价格留空时费用未知。
+            为每万字符。例如 {"模型名":{"input":1,"output":2}}。未配置时仅
+            qwen3.7-plus 默认按北京基础档输入 2 元、输出 8
+            元估算。教材按已知用量达限暂停，实际费用以账单为准。
           </p>
           <div class="actions">
             <button class="primary" id="saveSettings">保存设置</button
@@ -805,5 +908,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
     <script src="security.js"></script>
     <script src="vault.js"></script>
     <script src="pairing.js"></script>
+    <script src="study.js"></script>
+    <script src="pdf-jobs.js"></script>
   </body>
 </html>

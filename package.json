@@ -8,6 +8,7 @@
     "test:pairing": "node tests/pairing.js",
     "test:omni": "node tests/whole-recording.js",
     "test:device": "node tests/device.js",
+    "test:study": "node tests/study.js",
     "test:browser": "node tests/browser.js && node tests/sync.js",
     "build": "node build-site.js",
     "start": "node tests/serve.js"

@@ -182,7 +182,9 @@ async function readBackup(file) {
     if (!files['studio.json']) throw Error('缺少备份清单');
     json = fflate.strFromU8(files['studio.json']);
   } else json = await file.text();
-  return validateBackup(JSON.parse(json), files);
+  const pack = JSON.parse(json);
+  if (pack?.portableVersion != null) await verifyPortable(pack);
+  return validateBackup(pack, files);
 }
 function validateBackup(pack, files = {}) {
   const { data, seedVersion } = pack;
@@ -269,11 +271,11 @@ function validateBackup(pack, files = {}) {
   return pack;
 }
 async function restoreBackup(
-  { data, seedVersion },
+  { data, seedVersion, portableVersion },
   replace = false,
   explicitSeed = false,
 ) {
-  if (seedVersion) replace = false;
+  if (seedVersion || portableVersion) replace = false;
   await transact([...stores, 'syncLocal'], 'readwrite', (s) => {
     function apply() {
       if (replace) s('syncLocal').clear();

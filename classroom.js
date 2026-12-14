@@ -40,7 +40,17 @@ function setupClassroom() {
       '核实状态',
       { parent_confirmed: '已核实', pending: '待核实' },
     ],
-    pinned: ['始终用于该教材的生成', 'checkbox'],
+    studyStatus: [
+      '学习状态（与核实分开）',
+      {
+        '': '未标记',
+        unlearned: '未学习',
+        learning: '学习中',
+        review: '需复习',
+        mastered: '家长确认掌握',
+      },
+    ],
+    pinned: ['优先用于该教材的生成', 'checkbox'],
     includeImage: ['附带 PDF 页图片（API）', 'checkbox'],
   });
   form('pages', {
@@ -53,16 +63,38 @@ function setupClassroom() {
       (k) => $('pages-' + k).valueAsNumber,
     );
     const range = (n) => (count === 1 ? n : n + '–' + (n + count - 1));
+    if ($('pdfMode').value === 'whole') {
+      $('pageRange').textContent =
+        '从 PDF 第 ' +
+        start +
+        ' 页对应教材第 ' +
+        printed +
+        ' 页起算，到文件末页。跳过的页面仍占页码，有插页请分段。';
+      return;
+    }
     $('pageRange').textContent =
       [start, printed, count].every((n) => Number.isInteger(n) && n >= 1) &&
-      count <= 10
+      count <= Number($('pages-count').max)
         ? 'PDF 第 ' +
           range(start) +
           ' 页 → 教材第 ' +
           range(printed) +
           ' 页。请核对印刷页码，封面和目录也占 PDF 页数。'
-        : '请填写正整数，每批可解析 1–10 页。';
+        : '请填写正整数，请检查连续页数上限。';
   };
+  on(
+    'pdfMode',
+    () => {
+      const whole = $('pdfMode').value === 'whole';
+      const count = $('pages-count');
+      count.parentElement.hidden = whole;
+      count.max = $('pdfMode').value === 'selection' ? 10 : 9999;
+      if (whole) count.value = 1;
+      $('parsePage').textContent = whole ? 'AI 解析整本书' : 'AI 解析所选页';
+      pageRange();
+    },
+    'change',
+  );
   pageRange();
   on('pages', pageRange, 'input');
   form('classForm', {
@@ -378,6 +410,7 @@ async function selectBook() {
   for (const k of files.filter((v) => v.startsWith('pdf:' + id + ':')))
     choices[k] = (await get('files', k)).name;
   options($('pdfChoice'), choices);
+  await pdfStatus();
   $('canvas').hidden = true;
   $('extracted').textContent = '';
 }
@@ -501,7 +534,11 @@ function renderMaterials() {
           .toLowerCase()
           .includes($('bookSearch').value.toLowerCase()),
     )
-    .sort(recentFirst);
+    .sort(
+      (a, b) =>
+        (printedPage(a.page) || Infinity) - (printedPage(b.page) || Infinity) ||
+        recentFirst(a, b),
+    );
   $('bookList').replaceChildren(
     ...items.map((b) => {
       const d = el('div', null, 'question');
@@ -514,10 +551,31 @@ function renderMaterials() {
         ),
         action('查看 / 编辑', () => editMaterial(b)),
       );
+      if (b.verificationStatus === 'pending') {
+        const choice = el('input');
+        choice.type = 'checkbox';
+        choice.dataset.pageId = b.id;
+        const label = el('label', '我已核对本条');
+        label.prepend(choice);
+        const detail = el('details');
+        detail.append(
+          el('summary', '核对内容'),
+          el(
+            'pre',
+            [b.text, b.vocabulary, b.grammar, b.patterns, b.goals]
+              .filter(Boolean)
+              .join('\n'),
+          ),
+          label,
+        );
+        d.append(detail);
+      }
       if (b.pdfId)
         d.append(
           action('原始页面', async () => {
+            check(!pdfRunning, '请先暂停解析');
             $('pdfChoice').value = b.pdfId;
+            await pdfStatus();
             await renderPage(b.pdfPage);
             $('canvas').scrollIntoView();
           }),
@@ -538,13 +596,14 @@ on(
     await put('files', { id, courseId, name: file.name, blob: file });
     await selectBook();
     $('pdfChoice').value = id;
+    await pdfStatus();
     notify('已保存 PDF，请选择页面');
   },
   'change',
 );
-async function renderPage(n) {
+async function pdfDocument() {
   const id = $('pdfChoice').value;
-  check(id && n, '请选择 PDF 和页码');
+  check(id, '请选择 PDF');
   if (documentFile?.id !== id) {
     const f = await localAttachment('files', id);
     check(f?.blob, '文件缺失，请导入 PDF 或完整备份');
@@ -560,7 +619,11 @@ async function renderPage(n) {
     }).promise;
     documentFile = { id, doc };
   }
-  const page = await documentFile.doc.getPage(n);
+  return documentFile.doc;
+}
+async function renderPage(n) {
+  const doc = await pdfDocument();
+  const page = await doc.getPage(n);
   const viewport = page.getViewport({
     scale: Math.min(2, 1600 / Math.max(page.view[2], page.view[3])),
   });
@@ -573,6 +636,7 @@ async function renderPage(n) {
   const text = (await page.getTextContent()).items
     .map((i) => i.str + (i.hasEOL ? '\n' : ' '))
     .join('');
+  page.cleanup();
   $('extracted').textContent = text;
   return {
     text,
@@ -582,80 +646,64 @@ async function renderPage(n) {
   };
 }
 on('showPage', () => renderPage(values('pages').start));
-on('parsePage', () =>
-  run(async (signal) => {
-    const courseId = course(),
-      pdfId = $('pdfChoice').value,
-      { start, count, printed } = values('pages');
-    check(pdfId && start && printed && count, '请选择文件和页码');
-    check(
-      confirm(
-        '所选 ' +
-          count +
-          ' 页将逐页解析并单独计费。已解析的页面会跳过。是否继续？',
-      ),
-      '已取消',
-    );
-    for (let i = 0; i < count; i++) {
-      signal.throwIfAborted();
-      check($('pdfChoice').value === pdfId, '已切换教材，解析停止');
-      const pdfPage = start + i,
-        id = pdfId + ':' + pdfPage,
-        imageId = 'image:' + id;
-      $('progress').textContent = '解析 PDF ' + (i + 1) + ' / ' + count;
-      if (await get('textbooks', id)) continue;
-      const { text, image } = await renderPage(pdfPage);
-      const { value } = await provider.chat({
-        task: '教材解析',
-        model: settings.vision,
-        signal,
-        media: [
-          { type: 'image_url', image_url: { url: await dataURL(image) } },
-        ],
-        prompt:
-          '根据教材页和抽取文字忠实提取完整原文、词汇、语法、句型、目标。不可编造，未知用空字符串。返回 JSON 字符串字段 name,unit,lesson,text,vocabulary,grammar,patterns,goals。\n' +
-          text,
-        validate: (v) => {
-          const fields = {};
-          for (const k of [
-            'name',
-            'unit',
-            'lesson',
-            'text',
-            'vocabulary',
-            'grammar',
-            'patterns',
-            'goals',
-          ]) {
-            check(typeof v[k] === 'string', '缺少字段 ' + k);
-            fields[k] = v[k];
-          }
-          return fields;
-        },
-      });
-      const row = {
-        ...value,
-        id,
-        courseId,
-        pdfId,
-        pdfPage,
-        imageId,
-        page: String(printed + i),
-        name: value.name || 'PDF ' + pdfPage,
-        source: 'PDF · AI 提取',
-        extractedText: text,
-        updatedAt: now(),
-        verificationStatus: 'pending',
-      };
-      await transact(['files', 'textbooks'], 'readwrite', (s) => {
-        s('files').put({ id: imageId, blob: image });
-        s('textbooks').put(row);
-      });
-      await refresh();
-    }
-    notify('已完成，请在知识点列表核对原文和页码');
-  }),
-);
+async function extractPage(
+  { pdfId, courseId, model },
+  pdfPage,
+  page,
+  { text, image },
+  signal,
+) {
+  const id = pdfId + ':' + pdfPage,
+    imageId = 'image:' + id;
+  const { value } = await provider.chat({
+    task: '教材解析',
+    model,
+    signal,
+    media: [{ type: 'image_url', image_url: { url: await dataURL(image) } }],
+    prompt:
+      '根据教材页和抽取文字忠实提取完整原文、词汇、语法、句型、目标。不可编造，未知用空字符串。返回 JSON 字符串字段 name,unit,lesson,text,vocabulary,grammar,patterns,goals。\n' +
+      text,
+    validate: (v) => {
+      const fields = {};
+      for (const k of [
+        'name',
+        'unit',
+        'lesson',
+        'text',
+        'vocabulary',
+        'grammar',
+        'patterns',
+        'goals',
+      ]) {
+        check(typeof v[k] === 'string', '缺少字段 ' + k);
+        fields[k] = v[k];
+      }
+      return fields;
+    },
+  });
+  const row = {
+    ...value,
+    id,
+    courseId,
+    pdfId,
+    pdfPage,
+    imageId,
+    page: String(page),
+    name: value.name || 'PDF ' + pdfPage,
+    source: 'PDF · AI 提取',
+    extractedText: text,
+    updatedAt: now(),
+    verificationStatus: 'pending',
+  };
+  await transact(['files', 'textbooks'], 'readwrite', (s) => {
+    const req = s('textbooks').get(id);
+    req.onsuccess = () => {
+      if (req.result) return;
+      s('files').put({ id: imageId, blob: image });
+      s('textbooks').put(row);
+    };
+  });
+}
 const classLabels = {
   page: '页码',
   teacher: '老师',

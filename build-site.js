@@ -28,6 +28,8 @@ const assets = [
   'sync.js',
   'vault.js',
   'pairing.js',
+  'study.js',
+  'pdf-jobs.js',
   'icon.svg',
   'icon-180.png',
   'icon-192.png',

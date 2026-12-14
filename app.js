@@ -7,6 +7,7 @@ const labels = {
   memory_update: '学习记忆',
   tutor_conversation: '教学助手',
   pronunciation_assessment: '发音评测',
+  period_summary: '阶段总结',
   generation_log: '课件生成',
 };
 const origins = {
@@ -183,9 +184,16 @@ async function refresh() {
   );
   showCourseNote();
   const pending =
-    state.profile.review?.filter((w) => w.status !== 'mastered') || [];
+    state.profile.review?.filter(
+      (w) =>
+        w.status !== 'mastered' && (!w.nextReview || w.nextReview <= today()),
+    ) || [];
   $('reviewToday').textContent = pending.length
-    ? '待复习  ·  ' + pending.map((w) => w.word).join('   /   ')
+    ? '待复习  ·  ' +
+      pending
+        .slice(0, 12)
+        .map((w) => w.word)
+        .join('   /   ')
     : '听懂故事，再用自己的话讲出来。';
   const last = events.find((e) => e.type === 'memory_update' && e.eventDate);
   $('due').textContent =
@@ -229,12 +237,35 @@ function addWord(w = {}) {
       row.remove();
     }),
   );
+  row.dataset.step = String(w.step || 0);
+  const due = el('input');
+  due.type = 'date';
+  due.value = w.nextReview || '';
+  const label = el('label', '下次复习（留空即到期）');
+  label.append(due);
+  row.append(
+    label,
+    action('复习一次', () => {
+      check(word.value.trim(), '请填写知识点');
+      const step = Math.min(4, +row.dataset.step || 0);
+      due.value = shift(today(), [1, 3, 7, 14, 30][step]);
+      row.dataset.step = String(step + 1);
+      cloud.profileDirty = true;
+      notify('下次复习 ' + due.value + '，请保存档案');
+    }),
+  );
   $('words').append(row);
 }
 function profileDraft() {
   const review = Array.from($('words').children, (row) => {
     const [word, status, note] = row.children;
-    return { word: word.value.trim(), status: status.value, note: note.value };
+    return {
+      word: word.value.trim(),
+      status: status.value,
+      note: note.value,
+      step: +row.dataset.step,
+      nextReview: row.querySelector('input[type=date]').value,
+    };
   }).filter((w) => w.word);
   return {
     ...state.profile,
@@ -260,7 +291,8 @@ function includeWeak(p, words) {
     const match = review.find(
       (w) => w.word.toLowerCase() === word.toLowerCase(),
     );
-    if (match) match.status = 'needs_review';
+    if (match)
+      Object.assign(match, { status: 'needs_review', step: 0, nextReview: '' });
     else review.push({ word, status: 'needs_review' });
   }
   return { ...p, id: 'student', review, updatedAt: now() };
@@ -332,7 +364,10 @@ function recordCard(e) {
     summary = el(
       'summary',
       [
-        e.eventDate || e.period || '日期未知',
+        (e.type === 'period_summary' ? e.period : '') ||
+          e.eventDate ||
+          e.period ||
+          '日期未知',
         labels[e.type] || e.type,
         e.category,
         verification[e.verificationStatus],
@@ -358,7 +393,7 @@ function recordCard(e) {
     );
     box.append(details);
   }
-  if (e.source === 'audio_analysis' && Array.isArray(e.analysis))
+  if (e.source === 'audio_analysis' && e.pageHint && Array.isArray(e.analysis))
     box.append(
       action('核对教材进度', () => {
         view('classroom');
@@ -443,24 +478,24 @@ function recordCard(e) {
   return box;
 }
 function renderEvents() {
-  const list = state.events.filter(
-    (e) =>
-      (!$('eventDate').value || e.eventDate === $('eventDate').value) &&
-      (!$('eventType').value || e.type === $('eventType').value) &&
-      [e.content, e.period, e.category, e.tags]
-        .join(' ')
-        .toLowerCase()
-        .includes($('searchEvents').value.toLowerCase()),
-  );
-  $('timeline').replaceChildren(...list.map(recordCard));
+  timeline();
+  periodStats();
   $('reports').replaceChildren(
     ...state.events
       .filter((e) => e.type === 'classroom_analysis')
+      .slice(0, 30)
       .map(recordCard),
   );
 }
 for (const id of ['searchEvents', 'eventType', 'eventDate'])
-  on(id, renderEvents, 'input');
+  on(
+    id,
+    () => {
+      timelineLimit = 30;
+      timeline();
+    },
+    'input',
+  );
 function renderLibrary() {
   const list = state.lessons.filter((l) =>
     [l.date, l.title, l.text, l.targetVocabulary]
@@ -810,8 +845,8 @@ function setupVoices() {
     showPlan();
   });
 }
-async function restoreVoices() {
-  const pref = await get('syncLocal', 'daily-voices');
+async function restoreVoices(saved) {
+  const pref = saved || (await get('syncLocal', 'daily-voices'));
   if (!pref || ![...$('ttsModel').options].some((o) => o.value === pref.tts))
     return;
   $('ttsModel').value = pref.tts;
@@ -821,7 +856,10 @@ async function restoreVoices() {
   if (Array.isArray(pref.voices)) {
     fillVoicePool(pref.voices);
     $('voiceMode').value = 'random';
-  } else fillVoicePool();
+  } else {
+    $('voiceMode').value = 'fixed';
+    fillVoicePool();
+  }
   showPlan();
 }
 function forArticle(c, plan, index) {
@@ -910,7 +948,13 @@ function previewContext() {
     ctx.classes.length +
     ' 节课堂 · ' +
     ctx.feedback.length +
-    ' 条反馈' +
+    ' 条反馈 · ' +
+    ctx.summaries.length +
+    ' 份总结 · 教材页 ' +
+    (ctx.material
+      .map((b) => b.page)
+      .filter(Boolean)
+      .join('、') || '未指定') +
     (size > 30000 ? ' · 超过 30K 目标，可缩小教材范围' : '');
   return ctx;
 }
@@ -992,6 +1036,7 @@ on('generateDaily', () =>
     }
     const batchId = resume ? latest.batch.id : uid();
     currentBatch = batchId;
+    await put('syncLocal', { id: 'pending-daily', config: c, batchId });
     for (let i = resume; i < c.days * c.articles; i++) {
       signal.throwIfAborted();
       const ctx = trainingContext(
@@ -1042,6 +1087,7 @@ on('generateDaily', () =>
             'progress',
             'material',
             'classes',
+            'summaries',
             'feedback',
             'temporary',
             'previous',
@@ -1056,6 +1102,7 @@ on('generateDaily', () =>
       $('generated').append(lessonButton(lesson));
       await refresh();
     }
+    await removeRecord('syncLocal', 'pending-daily');
     displayBatch(batchId);
     notify('文字已保存，请核对后合成音频');
     $('generated').scrollIntoView();
@@ -1232,10 +1279,11 @@ async function renderUsage() {
     report(month) +
     ' / 当月教材 ' +
     report(books);
-  const spent = sumCost(totals(usage, today()).month);
+  const current = totals(usage, today());
+  const spent = sumCost(current.month) + sumCost(current.books);
   $('budgetAlert').textContent =
     spent >= Math.min(35, settings.budget)
-      ? '本月常规费用约 ¥' + spent.toFixed(2) + ' / ' + settings.budget
+      ? '本月已知合计约 ¥' + spent.toFixed(2) + ' / ' + settings.budget
       : '';
   $('usageList').replaceChildren(
     ...day.map((e) => {
@@ -1311,7 +1359,7 @@ function clearPreview() {
 function previewImport(pack) {
   ensureUnlocked();
   pendingBackup = pack;
-  $('replace').hidden = !!pack.seedVersion;
+  $('replace').hidden = !!(pack.seedVersion || pack.portableVersion);
   $('summary').textContent = pack.seedVersion
     ? '私人初始档案 · 学生 ' +
       pack.data.profile.length +
@@ -1328,6 +1376,10 @@ function previewImport(pack) {
       Object.entries(pack.data)
         .map(([k, v]) => k + '  ' + v.length)
         .join('\n');
+  if (pack.portableVersion)
+    $('summary').textContent =
+      '应急 JSON · 校验通过 · 只合并缺失记录，已有档案不会被覆盖。建议在新家庭导入。\n' +
+      $('summary').textContent;
   $('restoreActions').hidden = false;
 }
 on('localSeed', async () => {
@@ -1430,7 +1482,8 @@ function setup() {
     params: ['请求参数 JSON', 'area'],
     noJSON: ['关闭 JSON 模式（不兼容时）', 'checkbox'],
     prices: ['模型单价 JSON', 'area'],
-    budget: ['常规月预算（元）', 'number'],
+    budget: ['合计月预算提醒（元）', 'number'],
+    bookBudget: ['教材月预算（元，按已知费用暂停）', 'number'],
     days: ['音频保留天数', 'number'],
   });
   loadSettings();
@@ -1468,7 +1521,8 @@ function setup() {
   for (const id of ['feedbackDate', 'lessonDate', 'expires', 'usageDate'])
     $(id).value = today();
   $('day').textContent = today().replaceAll('-', '   /   ');
-  options($('eventType'), { '': '全部记录', ...labels });
+  $('periodEnd').value = today();
+  options($('eventType'), { '': '学习记录（不含生成日志）', ...labels });
   setupClassroom();
   oral();
 }
@@ -1491,6 +1545,8 @@ async function boot() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (latestBatch) displayBatch(latestBatch.batch.id);
   startCloud().catch(showError);
+  await portableReminder();
+  taskState();
 }
 function registerOffline() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:')

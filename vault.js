@@ -521,6 +521,9 @@ function discardSession() {
   cloud.controller?.abort();
   cloud.session = null;
   for (const task of tasks) task.abort();
+  clearInterval(activityTick);
+  $('stayActive').checked = false;
+  releaseScreen();
   for (const field of document.querySelectorAll('input[type=password]'))
     field.value = '';
   editor.clear();

@@ -348,3 +348,59 @@ test('current printed page keeps verified content eligible beyond the newest thr
     !material.some((b) => b.text === 'unverified' || b.text === 'Page 65'),
   );
 });
+
+test('historical dates, ranges and unknown dates sort without rewriting labels', () => {
+  for (const [period, key] of [
+    ['截至 2026-12-01 前后', '2026-12-01'],
+    ['2026年12月6日至12月10日期间', '2026-12-10'],
+    ['2026-12-31 至 2027-1-1', '2027-01-01'],
+    ['历史讨论', ''],
+    ['2026年2月29日', ''],
+  ])
+    assert.equal(env.archiveDate({ period }), key);
+});
+test('whole-book retrieval and growth summaries stay bounded and respect due dates', () => {
+  const books = [
+    { id: 'ox', progress: '第 62 页' },
+    ...Array.from({ length: 200 }, (_, i) => ({
+      courseId: 'ox',
+      page: String(i + 1),
+      text: i === 1 ? 'sample' : 'lesson',
+      verificationStatus: i === 60 ? 'pending' : 'parent_confirmed',
+    })),
+  ];
+  const events = Array.from({ length: 120 }, (_, i) => ({
+    type: 'parent_feedback',
+    eventDate: '2026-01-08',
+    content: 'same',
+    category: '长期偏好',
+  }));
+  events.push({
+    type: 'period_summary',
+    eventDate: '2026-01-02',
+    verificationStatus: 'parent_confirmed',
+    content: 'growth',
+  });
+  const ctx = env.buildContext(
+    {
+      books,
+      events,
+      profile: {
+        review: [
+          { word: 'sample', status: 'needs_review' },
+          { word: 'future', status: 'needs_review', nextReview: '2026-01-11' },
+        ],
+      },
+    },
+    cfg,
+  );
+  assert.equal(ctx.material[0].page, '62');
+  assert.ok(ctx.material.some((b) => b.page === '2'));
+  assert.ok(
+    ctx.material.some((b) => b.page === '63' && b.use.includes('预习')),
+  );
+  assert.ok(ctx.material.every((b) => +b.page <= 64 && +b.page !== 61));
+  assert.equal(ctx.feedback.length, 1);
+  assert.equal(ctx.summaries[0].content, 'growth');
+  assert.equal(ctx.student.review.length, 1);
+});

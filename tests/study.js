@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { serve } from './serve.js';
+import { virtualPRF, setupLocal, unlockLocal } from './local-helpers.js';
+const server = await serve();
+const browser = await chromium.launch({
+  channel: process.env.CHROME_CHANNEL || 'chrome',
+});
+const errors = [];
+const url = 'http://localhost:' + server.address().port;
+async function fresh() {
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 812 },
+    serviceWorkers: 'block',
+    acceptDownloads: true,
+  });
+  page.on('dialog', (d) => d.accept());
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('https://**', (route) => route.abort());
+  await virtualPRF(page);
+  await page.goto(url);
+  await setupLocal(page);
+  return page;
+}
+try {
+  const page = await fresh();
+  const wait = (fn) => page.waitForFunction(fn, null, { timeout: 7000 });
+  await page.evaluate(async () => {
+    await put('profile', {
+      id: 'student',
+      basic: 'Test student',
+      review: [{ word: 'read', status: 'unknown', note: 'short' }],
+      shortcut: 'private_marker',
+      history: [{ token: 'private_marker' }],
+    });
+    await put(
+      'learningEvents',
+      eventRecord('classroom_analysis', 'demo report', {
+        eventDate: '2026-12-13',
+        analysis: [
+          {
+            transcript: [{ role: 'student', text: 'raw_marker' }],
+            token: 'private_marker',
+          },
+        ],
+        usage: 'private_marker',
+      }),
+    );
+    await put(
+      'learningEvents',
+      eventRecord('textbook_progress', 'historic', {
+        eventDate: '',
+        period: '2026年12月6日至12月10日期间',
+      }),
+    );
+    await put(
+      'learningEvents',
+      eventRecord('parent_feedback', 'unknown', {
+        eventDate: '',
+        period: '历史讨论',
+      }),
+    );
+    await put(
+      'learningEvents',
+      eventRecord('generation_log', 'private_marker'),
+    );
+    await put('lessons', {
+      id: 'test',
+      text: 'Go to school.',
+      questions: 'What? | School.',
+      speaking: 'Retell.',
+      createdAt: now(),
+      date: '2026-12-12',
+      audioId: 'private_marker',
+    });
+    await refresh();
+    profileUI();
+    view('memory');
+  });
+  assert.deepEqual(
+    await page
+      .locator('#timeline > details')
+      .evaluateAll((ds) => ds.map((d) => d.dataset.month)),
+    ['2026-12', '日期不详'],
+  );
+  await page.click('#words button:last-child');
+  await page.click('#saveProfile');
+  await wait(() => state.profile.review[0].step === 1);
+  await page.selectOption('#periodType', '年');
+  await page.fill('#periodEnd', '2026-12-14');
+  await page.evaluate(() => {
+    provider.chat = async ({ prompt, validate }) => ({
+      value: validate({
+        summary:
+          prompt.includes('demo report') && !prompt.includes('raw_marker')
+            ? 'observed'
+            : 'invalid',
+      }),
+    });
+  });
+  await page.click('#summarize');
+  await wait(() => $('periodDraft').value === 'observed');
+  assert.equal(
+    await page.evaluate(() =>
+      state.events.some((e) => e.type === 'period_summary'),
+    ),
+    false,
+  );
+  await page.click('#savePeriod');
+  await wait(() => state.events.some((e) => e.type === 'period_summary'));
+  await page.click('nav [data-view="books"]');
+  await page.fill('#bookForm-name', 'Demo');
+  await page.click('#saveBook');
+  await wait(() => state.books.length === 1);
+  const source = await browser.newPage();
+  await source.setContent(
+    '<style>section{break-after:page}</style><section>cover</section><section>first</section><section>second</section><section>third</section><section>fourth</section>',
+  );
+  const pdf = await source.pdf();
+  await source.close();
+  await page.setInputFiles('#pdf', {
+    name: 'test.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf,
+  });
+  await wait(() => !!$('pdfChoice').value);
+  await page.selectOption('#pdfMode', 'whole');
+  await page.fill('#pages-start', '2');
+  await page.fill('#pdfSkip', '4');
+  const mock = async () =>
+    page.evaluate(() => {
+      window.calls = 0;
+      provider.chat = async ({ validate }) => {
+        window.calls++;
+        if (window.calls === 1 && window.failOnce) throw Error('mock network');
+        if (window.pauseOnce) {
+          $('pausePdf').click();
+          window.pauseOnce = false;
+        }
+        return {
+          value: validate({
+            name: 'Demo',
+            text: 'example',
+            unit: '1',
+            lesson: '1',
+            grammar: '',
+            goals: '',
+            vocabulary: '',
+            patterns: '',
+          }),
+        };
+      };
+    });
+  await mock();
+  await page.evaluate(async () => {
+    await put('usage', {
+      id: 'testbudget',
+      task: '教材解析',
+      cost: 11,
+      date: today(),
+    });
+    Object.defineProperty(navigator, 'wakeLock', {
+      value: {
+        request: async () => ({
+          addEventListener() {},
+          release: async () => {
+            window.released = true;
+          },
+        }),
+      },
+      configurable: true,
+    });
+  });
+  await page.click('#parsePage');
+  await wait(
+    () => !tasks.size && $('pdfStatus').textContent.includes('已达预算'),
+  );
+  assert.equal(await page.evaluate(() => window.calls), 0);
+  assert.equal(await page.evaluate(() => window.released), true);
+  await page.evaluate(async () => {
+    await removeRecord('usage', 'testbudget');
+    window.pauseOnce = true;
+  });
+  await page.click('#resumePdf');
+  await wait(() => !tasks.size && !$('resumePdf').hidden);
+  assert.equal(await page.evaluate(() => window.calls), 1);
+  await page.reload();
+  await unlockLocal(page);
+  await mock();
+  await page.evaluate(() => {
+    view('books');
+    window.failOnce = true;
+  });
+  await page.click('#resumePdf');
+  await wait(() => !tasks.size && !$('retryPdf').hidden);
+  await page.click('#resumePdf');
+  await wait(() => !tasks.size && $('resumePdf').hidden);
+  assert.equal(await page.evaluate(() => window.calls), 2);
+  await page.click('#retryPdf');
+  await wait(() => !tasks.size && $('retryPdf').hidden);
+  assert.equal(await page.evaluate(() => window.calls), 3);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      state.books
+        .filter((b) => b.courseId)
+        .map((b) => b.page)
+        .sort(),
+    ),
+    ['1', '2', '4'],
+  );
+  await page.locator('#bookList details summary').first().click();
+  await page.locator('#bookList input').first().check();
+  await page.click('#verifyPages');
+  await wait(() =>
+    state.books.some(
+      (b) => b.courseId && b.verificationStatus === 'parent_confirmed',
+    ),
+  );
+  console.log(
+    'PASS real multi-page PDF rendering, skip, pause, reload, resume, separate failure retry and verification',
+  );
+  await page.click('nav [data-view="options"]');
+  await page.click('#portable > summary');
+  const download = async (id) => {
+    await page.check('#allowPlain');
+    const promise = page.waitForEvent('download', { timeout: 6000 });
+    await page.click('#' + id);
+    const d = await promise;
+    return readFile(await d.path(), 'utf8');
+  };
+  const json = await download('portableJson');
+  assert.doesNotMatch(
+    json,
+    /private_marker|raw_marker|imageId|pdfId|shortcut|apiKey/,
+  );
+  assert.equal(JSON.parse(json).data.textbooks.length, 2);
+  assert.equal(await page.isChecked('#allowPlain'), false);
+  const markdown = await download('portableMd');
+  assert.match(markdown, /Test student/);
+  assert.doesNotMatch(markdown, /private_marker|raw_marker/);
+  await page.check('#withTranscript');
+  const extra = await download('portableJson');
+  assert.match(extra, /raw_marker/);
+  assert.doesNotMatch(extra, /private_marker/);
+  const other = await fresh();
+  await other.click('nav [data-view="options"]');
+  const importJson = async (s) =>
+    other.setInputFiles('#backupFile', {
+      name: 'student.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(s),
+    });
+  await importJson(json.replace('Test student', 'different'));
+  await other.waitForFunction(() =>
+    $('toast').textContent.includes('校验失败'),
+  );
+  await importJson(json);
+  await other.waitForSelector('#merge');
+  assert.equal(await other.isVisible('#replace'), false);
+  await Promise.all([other.waitForEvent('load'), other.click('#merge')]);
+  await unlockLocal(other);
+  assert.deepEqual(
+    await other.evaluate(() => [
+      state.profile.basic,
+      state.lessons[0].questions,
+      state.books.length,
+      state.events.some((e) => e.type === 'period_summary'),
+      document.documentElement.scrollWidth <= innerWidth,
+    ]),
+    ['Test student', 'What? | School.', 2, true, true],
+  );
+  assert.deepEqual(errors, []);
+  console.log(
+    'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',
+  );
+} finally {
+  await browser.close();
+  server.close();
+}

@@ -859,3 +859,56 @@ body.initializing nav {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+#jobs {
+  padding: 7px 0;
+  color: var(--muted);
+}
+#jobs:not([open]) summary {
+  font-size: 13px;
+}
+#jobList {
+  display: grid;
+  gap: 8px;
+}
+#jobList button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#timeline > details > summary {
+  color: var(--accent);
+  font-size: 16px;
+}
+#timeline > details > details {
+  margin-left: 10px;
+}
+#timeline > details[open] > summary {
+  margin-bottom: 10px;
+}
+.reviewRow > label {
+  grid-column: 1 / 3;
+}
+.reviewRow button:last-child {
+  grid-row: auto;
+  align-self: end;
+}
+#pdfStatus:empty {
+  display: none;
+}
+#portable[open] {
+  margin-top: 16px;
+}
+
+#pages {
+  align-items: end;
+}
+.reviewRow {
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 0.95fr) auto;
+  align-items: center;
+}
+.reviewRow > label {
+  margin: 0;
+}
+.reviewRow > select {
+  width: 100%;
+}

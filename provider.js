@@ -10,6 +10,7 @@ const defaults = {
   prices: '{}',
   params: '{"enable_thinking":false,"max_tokens":6000}',
   budget: 50,
+  bookBudget: 10,
 };
 let settings = { ...defaults };
 function endpoint(chat = false) {
@@ -25,15 +26,19 @@ const tasks = new Set();
 function newTask() {
   const ctrl = new AbortController();
   tasks.add(ctrl);
+  taskState();
   $('cancelJob').hidden = false;
   ctrl.finish = () => {
     tasks.delete(ctrl);
+    taskState();
     $('cancelJob').hidden = !tasks.size;
   };
   return ctrl;
 }
 function estimate(model, units) {
-  const price = JSON.parse(settings.prices)[model];
+  const price =
+    JSON.parse(settings.prices)[model] ??
+    (model === 'qwen3.7-plus' ? { input: 2, output: 8 } : null);
   if (!price) return null;
   if (units.characters != null && price.characters != null)
     return (units.characters * price.characters) / 10000;
@@ -70,13 +75,19 @@ async function metered(info, signal, execute, prepare) {
   };
   try {
     const { month, books } = totals(await allRecords('usage'), entry.date);
-    const spent = sumCost(month),
+    const spent = sumCost(month) + sumCost(books),
       limit = settings.budget;
     const forecast = estimate(info.model, {
       input: info.estimatedInput,
       output: info.estimatedOutput,
       characters: info.characters,
     });
+    if (info.task === '教材解析') {
+      check(
+        sumCost(books) < settings.bookBudget && spent < limit,
+        '教材或合计预算已达上限，暂停解析',
+      );
+    }
     const warning = [35, 40, 45, 50, limit].find(
       (t) => spent < t && spent + (forecast || 0) >= t,
     );
@@ -85,7 +96,8 @@ async function metered(info, signal, execute, prepare) {
       (warning ||
         spent >= limit ||
         (!acknowledged.has(signal) &&
-          (forecast === null || month.some((r) => r.cost == null))))
+          (forecast === null ||
+            [...month, ...books].some((r) => r.cost == null))))
     ) {
       check(
         confirm(

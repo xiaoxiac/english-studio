@@ -5,7 +5,7 @@ export function serve(port = 0, seed = false) {
   const server = http.createServer(async (req, res) => {
     const path = req.url.split('?')[0].slice(1) || 'index.html';
     if (
-      !/^(index\.html|(?:core|sw|provider|storage|app|classroom|recording-upload|player|mobile|sync|onedrive|security|vault|pairing)\.js|style\.css|manifest\.webmanifest|icon\.svg|icon-(?:180|192|512)\.png|vendor\/[\w.-]+\.(mjs|js))$/.test(
+      !/^(index\.html|(?:core|sw|provider|storage|app|classroom|recording-upload|player|mobile|sync|onedrive|security|vault|pairing|study|pdf-jobs)\.js|style\.css|manifest\.webmanifest|icon\.svg|icon-(?:180|192|512)\.png|vendor\/[\w.-]+\.(mjs|js))$/.test(
         path,
       ) &&
       !(

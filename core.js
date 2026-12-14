@@ -472,6 +472,33 @@ function autoPageReason(book, event, events) {
     return '手填页码与录音结果需要核对';
   return '';
 }
+// Preserve the original display label. Ranges sort by the last valid date.
+function archiveDate(e) {
+  let year = '',
+    last = '';
+  for (const m of String(e.eventDate || e.period || '').matchAll(
+    /(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})日?/g,
+  )) {
+    year = m[1] || year;
+    if (!year) continue;
+    const iso =
+      year + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+    const d = new Date(iso);
+    if (Number.isFinite(+d) && d.toISOString().startsWith(iso)) last = iso;
+  }
+  return last;
+}
+function uniqueFeedback(rows, limit) {
+  const seen = new Set();
+  return rows
+    .filter((e) => {
+      const key = e.content.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, limit);
+}
 const recentFirst = (a, b) =>
   (b.eventDate || b.date || '').localeCompare(a.eventDate || a.date || '') ||
   String(b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt);
@@ -486,11 +513,14 @@ function buildContext(
   const eligible = events
     .filter(
       (e) =>
-        e.eventDate <= date &&
+        (archiveDate(e) || e.eventDate || '') <= date &&
         (!e.expires || e.expires >= date) &&
         e.verificationStatus !== 'pending',
     )
-    .sort(recentFirst);
+    .sort(
+      (a, b) =>
+        archiveDate(b).localeCompare(archiveDate(a)) || recentFirst(a, b),
+    );
   const feedback = eligible.filter(
     (e) =>
       ['parent_feedback', 'training_feedback'].includes(e.type) &&
@@ -523,10 +553,10 @@ function buildContext(
     .map(record);
   const preferences = feedback.filter((e) => e.category === '长期偏好');
   const recent = feedback.filter(
-    (e) => e.eventDate >= shift(date, -13) && !preferences.includes(e),
+    (e) => archiveDate(e) >= shift(date, -13) && !preferences.includes(e),
   );
   const unresolved = (student.review || []).filter(
-    (w) => w.status !== 'mastered',
+    (w) => w.status !== 'mastered' && (!w.nextReview || w.nextReview <= date),
   );
   const review = unresolved
     .map((w) => {
@@ -540,7 +570,7 @@ function buildContext(
     .sort((a, b) =>
       (a.lastPracticed || '').localeCompare(b.lastPracticed || ''),
     );
-  student.review = config.review === false ? [] : review;
+  student.review = config.review === false ? [] : review.slice(0, 24);
   const courses = books.filter(
     (b) => !b.courseId && (!courseId ? !b.supplement : b.id === courseId),
   );
@@ -559,33 +589,46 @@ function buildContext(
   const material = [];
   for (const course of courses) {
     const currentPage = printedPage(course.progress);
-    const entries = related.filter((b) => b.courseId === course.id);
-    for (const b of entries) {
-      const matches = targets.some((w) =>
-        [b.vocabulary, b.grammar, b.text].join(' ').toLowerCase().includes(w),
+    const ranked = [];
+    for (const b of related.filter((b) => b.courseId === course.id)) {
+      const page = printedPage(b.page);
+      const delta = currentPage && page ? page - currentPage : null;
+      const match = targets.some(
+        (w) =>
+          w &&
+          [b.vocabulary, b.grammar, b.text].join(' ').toLowerCase().includes(w),
       );
-      const rank = entries.indexOf(b);
-      if (
-        rank >= 3 &&
-        !(currentPage && printedPage(b.page) === currentPage) &&
-        !b.pinned &&
-        (!matches ||
-          entries
-            .slice(0, rank)
-            .filter((prev) =>
-              targets.some((w) =>
-                [prev.vocabulary, prev.grammar, prev.text]
-                  .join(' ')
-                  .toLowerCase()
-                  .includes(w),
-              ),
-            ).length >= 3)
+      const preview =
+        delta > 0 ||
+        b.studyStatus === 'unlearned' ||
+        (!currentPage && page && !b.date);
+      let score;
+      if (delta === 0) score = 0;
+      else if (b.pinned) score = 1;
+      else if (delta !== null && delta < 0 && delta >= -5)
+        score = 2 + Math.abs(delta);
+      else if (
+        !preview &&
+        (match || b.studyStatus === 'review') &&
+        (currentPage || !page || b.date)
       )
-        continue;
+        score = 8;
+      else if (!page || (!currentPage && b.date)) score = 9;
+      else if (delta > 0 && delta <= 2) score = 9 + delta;
+      else continue;
       const { history, notes, extractedText, pdfId, imageId, ...detail } = b;
       if (b.includeImage) detail.imageId = imageId;
-      material.push(detail);
+      detail.use = preview
+        ? '仅预习，不能视为已学或已掌握'
+        : delta === 0
+          ? '当前页'
+          : '参考与复习，不能推定掌握';
+      ranked.push({ score, detail });
     }
+    for (const { detail } of ranked
+      .sort((a, b) => a.score - b.score)
+      .slice(0, 9))
+      material.push(detail);
   }
   const context = {
     student,
@@ -613,14 +656,28 @@ function buildContext(
     ),
     material,
     classes,
-    feedback: [
-      ...preferences,
-      ...recent,
-      ...feedback
-        .filter((e) => !preferences.includes(e) && !recent.includes(e))
-        .slice(0, 3),
-    ].map(record),
-    temporary: eligible.filter((e) => e.expires).map(record),
+    summaries: eligible
+      .filter(
+        (e) =>
+          e.type === 'period_summary' &&
+          e.verificationStatus === 'parent_confirmed',
+      )
+      .slice(0, 2)
+      .map(record),
+    feedback: uniqueFeedback(
+      [
+        ...uniqueFeedback(preferences, 6),
+        ...recent,
+        ...feedback
+          .filter((e) => !preferences.includes(e) && !recent.includes(e))
+          .slice(0, 3),
+      ],
+      18,
+    ).map(record),
+    temporary: eligible
+      .filter((e) => e.expires)
+      .slice(0, 10)
+      .map(record),
     previous: past
       .filter((l) => l.date >= shift(date, -7))
       .map((l) => ({
@@ -646,6 +703,22 @@ function buildContext(
   while (context.classes.length > 3 && overBudget()) context.classes.pop();
   if (overBudget())
     context.previous = context.previous.map(({ speaking, ...l }) => l);
+  for (const key of [
+    'material',
+    'previous',
+    'feedback',
+    'summaries',
+    'classes',
+    'temporary',
+  ]) {
+    while (context[key].length > 1 && overBudget()) context[key].pop();
+  }
+  if (overBudget()) {
+    for (const key of ['classes', 'feedback', 'summaries', 'temporary'])
+      for (const item of context[key])
+        item.content = item.content.slice(0, 3000);
+    for (const item of context.material) item.text = item.text?.slice(0, 4000);
+  }
   return context;
 }
 function promptFor(ctx) {
