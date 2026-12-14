@@ -236,3 +236,20 @@ test('recording evidence rejects broken rows, allows explained silence and separ
   assert.match(part.observation, /未知/);
   assert.match(part.inference, /未知/);
 });
+
+test('daily voice rotation exhausts each pool, avoids adjacent duplicates and favors alternating accents', () => {
+  const pool = ['us1', 'us2', 'uk1', 'uk2'];
+  const accent = (v) => v.slice(0, 2);
+  for (let i = 0; i < 30; i++) {
+    const plan = env.rotateVoices(pool, 14, accent, 'us1');
+    assert.equal(plan.length, 14);
+    assert.notEqual(plan[0], 'us1');
+    for (let j = 1; j < plan.length; j++)
+      assert.notEqual(accent(plan[j]), accent(plan[j - 1]));
+    for (let j = 0; j < 12; j += 4)
+      assert.equal(new Set(plan.slice(j, j + 4)).size, 4);
+    const two = env.rotateVoices(pool.slice(0, 2), 14, accent);
+    assert.ok(two.every((v, j) => pool.includes(v) && v !== two[j - 1]));
+  }
+  assert.throws(() => env.rotateVoices(['a', 'a'], 1, accent), /至少/);
+});

@@ -15,33 +15,40 @@ let rows = [],
   previewUrl = null,
   expectedAudio = '',
   pendingMarks = null;
-const flash = [
-  'Abby',
-  'Annie',
-  'Ava',
-  'Beth',
-  'Betty',
-  'Cally',
-  'Cindy',
-  'Donna',
-  'Andy',
-  'Brian',
-  'David',
-  'Emily',
-  'Luna',
-  'Eric',
-  'Luca',
-].map((x) => x + '_v3.1');
-const common = [
-  'longanlingxin_v3.1',
-  'longanhuan_v3.1',
-  'longanfengyue_v3.1',
-  'xunanchuan_v3.1',
-];
+// Official English voices for Qwen Audio 3.1 Flash. Keep the API IDs intact.
+const voiceInfo = new Map();
+const multilingualNames = {
+  longanlingxin: '龙安灵心',
+  longanhuan: '龙安欢',
+  longanfengyue: '龙安风悦',
+  xunanchuan: '许南川',
+};
+for (const [accent, gender, names] of [
+  ['美式', '女声', 'Abby Annie Ava Beth Betty Cally Cindy Donna'],
+  ['美式', '男声', 'Andy Brian David'],
+  ['英式', '女声', 'Emily Luna'],
+  ['英式', '男声', 'Eric Luca'],
+  ['多语种', '女声', 'longanlingxin longanhuan longanfengyue'],
+  ['多语种', '男声', 'xunanchuan'],
+]) {
+  for (const name of names.split(' '))
+    voiceInfo.set(name + '_v3.1', {
+      accent,
+      gender,
+      name: multilingualNames[name] || name,
+    });
+}
+const common = [...voiceInfo.keys()].filter(
+  (v) => voiceInfo.get(v).accent === '多语种',
+);
+function voiceLabel(id) {
+  const v = voiceInfo.get(id);
+  return v ? v.name + ' · ' + v.accent + v.gender : id;
+}
 function voiceList(model = $('model'), voice = $('voice')) {
   let selected = voice.value;
-  let vals = model.value.endsWith('flash') ? [...flash, ...common] : common;
-  voice.replaceChildren(...vals.map((v) => new Option(v, v)));
+  const vals = model.value.endsWith('flash') ? [...voiceInfo.keys()] : common;
+  voice.replaceChildren(...vals.map((v) => new Option(voiceLabel(v), v)));
   if (vals.includes(selected)) voice.value = selected;
 }
 $('model').onchange = () => voiceList();

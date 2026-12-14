@@ -27,6 +27,27 @@ function trainingPlan(start, days) {
               : '串联细节，解释原因和讲述经历',
   }));
 }
+// Draw without replacement. When a cycle restarts, avoid yesterday's voice.
+// Prefer another accent whenever one is still available in this cycle.
+function rotateVoices(voices, days, accentOf, avoidFirst) {
+  const pool = [...new Set(voices)];
+  check(pool.length >= 2, '每天随机至少需要勾选两种音色');
+  const plan = [];
+  let remaining = [];
+  for (let i = 0; i < days; i++) {
+    if (!remaining.length) remaining = pool.slice();
+    const last = plan.at(-1);
+    const choices = remaining.filter((v) => v !== (last || avoidFirst));
+    const other = last
+      ? choices.filter((v) => accentOf(v) !== accentOf(last))
+      : [];
+    const candidates = other.length ? other : choices;
+    const voice = candidates[Math.floor(Math.random() * candidates.length)];
+    plan.push(voice);
+    remaining.splice(remaining.indexOf(voice), 1);
+  }
+  return plan;
+}
 function trainingContext(state, config, index = 0, batchId) {
   const plan = trainingPlan(config.date, config.days);
   const dayIndex = Math.floor(index / config.articles);

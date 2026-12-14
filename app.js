@@ -464,7 +464,13 @@ function lessonButton(l) {
   const b = action('', () => openLesson(l));
   b.className = 'lessonCard';
   b.append(
-    el('small', l.date + '   ·   ' + (origins[l.source] || '已保存')),
+    el(
+      'small',
+      l.date +
+        ' · ' +
+        (origins[l.source] || '已保存') +
+        (l.voice ? ' · ' + voiceLabel(l.voice) : ''),
+    ),
     el('strong', l.title || l.text.slice(0, 48)),
     el('span', lines(l.targetVocabulary)),
   );
@@ -676,7 +682,141 @@ audio.addEventListener('play', () => {
     ).catch(showError);
 });
 
+const mixedVoices = ['Abby_v3.1', 'Brian_v3.1', 'Emily_v3.1', 'Eric_v3.1'];
+let voicePreview;
+function selectedVoices() {
+  return [...$('voicePool').querySelectorAll('input:checked')].map(
+    (input) => input.value,
+  );
+}
+function fillVoicePool(selected) {
+  const ids = [...$('ttsVoice').options].map((o) => o.value);
+  const hasEnglish = ids.includes(mixedVoices[0]);
+  $('voicePreset').hidden = !hasEnglish;
+  $('voiceTip').textContent = hasEnglish
+    ? '选中英式和美式音色后，优先交替口音。'
+    : '要交替英美口音，请选 3.1 Flash。';
+  const picks = selected || (hasEnglish ? mixedVoices : ids);
+  $('voicePool').replaceChildren();
+  for (const accent of ['美式', '英式', '多语种']) {
+    const group = ids.filter((id) => voiceInfo.get(id)?.accent === accent);
+    if (!group.length) continue;
+    const section = el('fieldset');
+    section.append(
+      el('legend', accent === '多语种' ? accent : accent + '英语'),
+    );
+    const grid = el('div', null, 'voiceChoices');
+    for (const id of group) {
+      const { name, gender } = voiceInfo.get(id);
+      const label = el('label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = id;
+      box.checked = picks.includes(id);
+      label.append(box, el('span', name), el('small', gender[0]));
+      grid.append(label);
+    }
+    section.append(grid);
+    $('voicePool').append(section);
+  }
+}
+function showVoices(shuffle = false) {
+  const random = $('voiceMode').value === 'random';
+  $('ttsVoice').parentElement.hidden = random;
+  $('randomVoices').hidden = !random;
+  if (!random) return;
+  const pool = selectedVoices();
+  const date = $('dailyForm-date').value,
+    days = $('dailyForm-days').valueAsNumber;
+  $('voiceSummary').textContent = '选择音色 · 已选 ' + pool.length + ' 种';
+  const list = $('voiceSchedule');
+  list.replaceChildren();
+  $('shuffleVoices').disabled = true;
+  if (pool.length < 2) {
+    list.textContent = '请至少勾选两种音色，或改用「固定一种」。';
+    voicePreview = null;
+    return;
+  }
+  if (!date || !Number.isInteger(days) || days < 1 || days > 14) return;
+  const key = JSON.stringify([date, days, $('ttsModel').value, pool]);
+  if (shuffle || key !== voicePreview?.key) {
+    const voices = rotateVoices(
+      pool,
+      days,
+      (id) => voiceInfo.get(id).accent,
+      shuffle ? voicePreview?.voices[0] : undefined,
+    );
+    voicePreview = { key, voices };
+  }
+  $('shuffleVoices').disabled = false;
+  voicePreview.voices.forEach((id, i) => {
+    const row = el('div'),
+      day = shift(date, i);
+    const weekday = '日一二三四五六'[new Date(day + 'T12:00:00').getDay()];
+    row.append(
+      el('span', day.slice(5) + ' 周' + weekday),
+      el('strong', voiceLabel(id)),
+    );
+    list.append(row);
+  });
+}
+function setupVoices() {
+  for (const id of ['model', 'voice']) {
+    const label = el('label', id === 'model' ? 'TTS 模型' : '固定音色');
+    const copy = $(id).cloneNode(true);
+    copy.id = id === 'model' ? 'ttsModel' : 'ttsVoice';
+    if (id === 'voice') label.className = 'wide';
+    label.append(copy);
+    $('dailyVoice').append(label);
+    copy.value = $(id).value;
+  }
+  voiceList($('ttsModel'), $('ttsVoice'));
+  fillVoicePool();
+  on(
+    'ttsModel',
+    () => {
+      voiceList($('ttsModel'), $('ttsVoice'));
+      fillVoicePool();
+      showPlan();
+    },
+    'change',
+  );
+  for (const id of ['voiceMode', 'ttsVoice', 'voicePool'])
+    on(id, showPlan, 'change');
+  on('shuffleVoices', () => {
+    showVoices(true);
+    showPlan();
+  });
+  on('voicePreset', () => {
+    fillVoicePool();
+    showPlan();
+  });
+  on('clearVoices', () => {
+    fillVoicePool([]);
+    showPlan();
+  });
+}
+async function restoreVoices() {
+  const pref = await get('syncLocal', 'daily-voices');
+  if (!pref || ![...$('ttsModel').options].some((o) => o.value === pref.tts))
+    return;
+  $('ttsModel').value = pref.tts;
+  voiceList($('ttsModel'), $('ttsVoice'));
+  if ([...$('ttsVoice').options].some((o) => o.value === pref.voice))
+    $('ttsVoice').value = pref.voice;
+  if (Array.isArray(pref.voices)) {
+    fillVoicePool(pref.voices);
+    $('voiceMode').value = 'random';
+  } else fillVoicePool();
+  showPlan();
+}
+function forArticle(c, plan, index) {
+  if (!c.voices) return c;
+  const { voices, ...single } = c;
+  return { ...single, voice: plan[Math.floor(index / c.articles)] };
+}
 function showPlan() {
+  showVoices();
   const start = $('dailyForm-date').value;
   const days = $('dailyForm-days').valueAsNumber;
   const articles = $('dailyForm-articles').valueAsNumber;
@@ -718,7 +858,7 @@ on('planAfterClass', () => {
   applyPlan(false);
   view('daily');
 });
-function config() {
+function config(usePlan = true) {
   const c = values('dailyForm');
   check(
     c.date &&
@@ -730,10 +870,20 @@ function config() {
       c.model,
     '请检查日期、题数、字数及模型',
   );
-  return { ...c, tts: $('ttsModel').value, voice: $('ttsVoice').value };
+  const tts = $('ttsModel').value;
+  if (usePlan && $('voiceMode').value === 'random') {
+    showVoices();
+    const voices = selectedVoices();
+    check(voices.length >= 2 && voicePreview, '每天随机至少需要勾选两种音色');
+    return { ...c, tts, voices };
+  }
+  return { ...c, tts, voice: $('ttsVoice').value };
 }
 function previewContext() {
-  const ctx = trainingContext(state, config());
+  const ctx = trainingContext(
+    state,
+    forArticle(config(), voicePreview?.voices, 0),
+  );
   $('prompt').value = promptFor(ctx);
   const size = Math.ceil($('prompt').value.length / 2);
   $('contextSize').textContent =
@@ -775,11 +925,20 @@ async function materialImages(ctx) {
 on('generateDaily', () =>
   run(async (signal) => {
     const c = config();
+    const signature = JSON.stringify(c);
+    const previewKey = voicePreview?.key;
+    let voicePlan = c.voices ? voicePreview.voices : null;
+    await put('syncLocal', {
+      id: 'daily-voices',
+      tts: c.tts,
+      voice: c.voice,
+      voices: c.voices,
+    });
     $('generated').replaceChildren();
     $('batchTools').hidden = true;
     $('batchStatus').textContent = '';
     const previous = state.lessons.filter(
-      (l) => l.batch?.signature === JSON.stringify(c),
+      (l) => l.batch?.signature === signature,
     );
     let resume = 0;
     const latest = previous.sort((a, b) =>
@@ -790,10 +949,28 @@ on('generateDaily', () =>
       if (
         created.length < c.days * c.articles &&
         confirm(
-          '上次相同配置已有 ' + created.length + ' 篇。继续未完成的部分？',
+          '上次相同配置已有 ' +
+            created.length +
+            ' 篇。' +
+            (voicePlan ? '沿用上次的音色安排，' : '') +
+            '继续未完成的部分？',
         )
       ) {
         resume = created.length;
+        if (c.voices) {
+          const saved = latest.batch.voicePlan;
+          check(
+            Array.isArray(saved) &&
+              saved.length === c.days &&
+              saved.every((id) => c.voices.includes(id)),
+            '原音色安排不完整，请新建一批课件',
+          );
+          voicePlan = saved;
+          if (voicePreview?.key === previewKey) {
+            voicePreview.voices = saved;
+            showVoices();
+          }
+        }
         for (const l of created.sort((a, b) => a.batch.index - b.batch.index))
           $('generated').append(lessonButton(l));
       }
@@ -802,7 +979,12 @@ on('generateDaily', () =>
     currentBatch = batchId;
     for (let i = resume; i < c.days * c.articles; i++) {
       signal.throwIfAborted();
-      const ctx = trainingContext(state, c, i, batchId);
+      const ctx = trainingContext(
+        state,
+        forArticle(c, voicePlan, i),
+        i,
+        batchId,
+      );
       const cfg = ctx.config;
       $('progress').textContent =
         cfg.date + ' · 生成 ' + (i + 1) + ' / ' + c.days * c.articles;
@@ -818,10 +1000,15 @@ on('generateDaily', () =>
       const lesson = {
         ...value,
         id: uid(),
-        batch: { signature: JSON.stringify(c), id: batchId, index: i },
+        batch: {
+          signature,
+          id: batchId,
+          index: i,
+          ...(voicePlan ? { voicePlan } : {}),
+        },
         createdAt: now(),
         model: c.tts,
-        voice: c.voice,
+        voice: cfg.voice,
         rate: '1.0',
         source: 'ai_generated',
         generator: c.model,
@@ -887,7 +1074,7 @@ on('audit', () =>
         promptFor({
           ...ctx,
           config: {
-            ...config(),
+            ...config(false),
             date: l.date,
             min: 1,
             max: 2000,
@@ -1251,15 +1438,7 @@ function setup() {
     extra: ['本次额外要求', 'area'],
     model: ['生成模型', 'text', settings.daily],
   });
-  for (const id of ['model', 'voice']) {
-    const label = el('label', id === 'model' ? 'TTS 模型' : '美式音色'),
-      copy = $(id).cloneNode(true);
-    copy.id = id === 'model' ? 'ttsModel' : 'ttsVoice';
-    copy.value = $(id).value;
-    label.append(copy);
-    $('dailyVoice').append(label);
-  }
-  $('ttsModel').onchange = () => voiceList($('ttsModel'), $('ttsVoice'));
+  setupVoices();
   $('planClassDate').value = today();
   on(
     'planClassDate',
@@ -1284,6 +1463,7 @@ async function boot() {
   restoreDraft();
   setup();
   await initialize();
+  await restoreVoices();
   await refresh();
   profileUI();
   if ($('bookId').options.length > 1) $('bookId').selectedIndex = 1;

@@ -769,3 +769,76 @@ body.initializing nav {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+
+.voiceHeading {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin: 18px 0 0;
+}
+#voicePicker {
+  margin: 12px 0 0;
+}
+#voicePool fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 16px 0 0;
+  border: 0;
+}
+#voicePool legend {
+  font-size: 14px;
+  font-weight: 600;
+}
+.voiceChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 7px;
+  margin-top: 6px;
+}
+.voiceChoices label {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  gap: 6px;
+  cursor: pointer;
+}
+.voiceChoices label:has(:checked) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg);
+}
+.voiceChoices input {
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.voiceChoices span {
+  overflow-wrap: anywhere;
+}
+.voiceChoices small {
+  margin-left: auto;
+}
+#voiceSchedule {
+  background: var(--bg);
+  padding: 8px 12px;
+  font-size: 14px;
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+#voiceSchedule div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 0;
+}
+#voiceSchedule div + div {
+  border-top: 1px solid var(--line);
+}
+#voiceSchedule strong,
+#pageRange {
+  color: var(--accent);
+}

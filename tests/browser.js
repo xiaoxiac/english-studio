@@ -142,7 +142,8 @@ try {
   let failAudio = true,
     failAt = 0,
     malformedAt = 0;
-  const seriesPrompts = [];
+  const seriesPrompts = [],
+    spokenVoices = [];
   const wav = await run(() => {
     const bytes = wavChunk(
       { numberOfChannels: 1, getChannelData: () => new Float32Array(16000) },
@@ -184,6 +185,7 @@ try {
     }
     if (body.input) {
       ttsCalls++;
+      spokenVoices.push(body.input.voice);
       return respond([
         {
           request_id: 'speech',
@@ -577,6 +579,12 @@ try {
   );
   await view('books');
   await ui('bookForm-name').fill('Sample');
+  await ui('pages-start').fill('65');
+  await ui('pages-printed').fill('57');
+  await ui('pages-count').fill('6');
+  assert.match(await ui('pageRange').textContent(), /65–70.*57–62/);
+  for (const k of ['start', 'printed', 'count'])
+    await ui('pages-' + k).fill('1');
   await ui('saveBook').click();
   await wait(() => state.books.length === 1);
   const pdf = await page.pdf({ pageRanges: '1' });
@@ -651,12 +659,63 @@ try {
   await ui('vacationPlan').click();
   assert.equal(await ui('dailyForm-days').inputValue(), '1');
   await ui('regularPlan').click();
+  assert.equal(await ui('voiceMode').inputValue(), 'fixed');
+  await ui('ttsVoice').selectOption('Eric_v3.1');
+  assert.equal(
+    await run(() => forArticle(config(), null, 3).voice),
+    'Eric_v3.1',
+  );
+  await ui('voiceMode').selectOption('random');
+  await ui('ttsModel').selectOption('qwen-audio-3.1-tts-plus');
+  assert.equal(await run(() => selectedVoices().includes('Eric_v3.1')), false);
+  await ui('ttsModel').selectOption('qwen-audio-3.1-tts-flash');
+  await ui('voiceSummary').click();
+  await ui('clearVoices').click();
+  await page.locator('#voicePool input[value="Eric_v3.1"]').check();
+  await ui('generateDaily').click();
+  await wait(() => $('toast').textContent.includes('勾选两种音色'));
+  assert.equal(seriesPrompts.length, 0);
+  await page.locator('#voicePool input[value="Abby_v3.1"]').check();
+  assert.equal(await run(() => new Set(voicePreview.voices).size), 2);
+  await ui('voicePreset').click();
+  await ui('voiceSummary').click();
+  const planned = await run(() => voicePreview.voices);
+  assert.equal(new Set(planned).size, 4);
+  assert.equal(await page.locator('#voiceSchedule div').count(), 4);
+  assert.deepEqual(
+    await run(() =>
+      Array.from(
+        { length: 8 },
+        (_, i) =>
+          forArticle({ ...config(), articles: 2 }, voicePreview.voices, i)
+            .voice,
+      ),
+    ),
+    planned.flatMap((v) => [v, v]),
+  );
+  await ui('previewContext').click();
+  assert.ok((await ui('prompt').inputValue()).includes(planned[0]));
   await ui('generateDaily').click();
   await wait(() => $('toast').textContent.includes('503') && tasks.size === 0);
   assert.equal(await page.locator('#generated button').count(), 2);
+  await ui('shuffleVoices').click();
+  assert.notEqual(await run(() => voicePreview.voices[0]), planned[0]);
   await ui('generateDaily').click();
   await wait(() => state.lessons.length === 7 && tasks.size === 0);
   assert.equal(seriesPrompts.length, 5);
+  assert.deepEqual(await run(() => voicePreview.voices), planned);
+  assert.deepEqual(
+    await run(() =>
+      state.lessons
+        .filter((l) => l.batch?.id === currentBatch)
+        .sort((a, b) => a.batch.index - b.batch.index)
+        .map((l) => l.voice),
+    ),
+    planned,
+  );
+  assert.ok(
+    await run(() => document.documentElement.scrollWidth <= innerWidth),
+  );
   assert.match(seriesPrompts[4], /第 4 天，共 4 天/);
   assert.match(seriesPrompts[4], /"lastStory": "Story number three\."/);
   assert.equal(await page.locator('#generated button').count(), 4);
@@ -679,6 +738,7 @@ try {
     () => tasks.size === 0 && $('batchStatus').textContent.includes('4 / 4'),
   );
   assert.equal(ttsCalls, 5);
+  assert.deepEqual(spokenVoices.slice(-4), planned);
   await ui('batchSpeech').click();
   await wait(() => tasks.size === 0);
   assert.equal(ttsCalls, 5);
@@ -690,6 +750,8 @@ try {
     ),
     4,
   );
+  await page.locator('#generated button').first().click();
+  assert.equal(await ui('voice').inputValue(), planned[0]);
   await view('home');
   await ui('quickFeedback').click();
   assert.equal(await run(() => document.activeElement.id), 'feedback');
@@ -732,6 +794,13 @@ try {
   await page.reload();
   await unlockLocal(page);
   await wait(() => state.lessons?.length === 8);
+  assert.equal(await ui('voiceMode').inputValue(), 'random');
+  assert.deepEqual(await run(() => selectedVoices()), [
+    'Abby_v3.1',
+    'Brian_v3.1',
+    'Emily_v3.1',
+    'Eric_v3.1',
+  ]);
   assert.equal(
     await run(
       () => state.events.filter((e) => e.type === 'classroom_analysis').length,

@@ -48,6 +48,23 @@ function setupClassroom() {
     printed: ['对应教材页', 'number', 1],
     count: ['连续页数', 'number', 1, 10],
   });
+  const pageRange = () => {
+    const [start, printed, count] = ['start', 'printed', 'count'].map(
+      (k) => $('pages-' + k).valueAsNumber,
+    );
+    const range = (n) => (count === 1 ? n : n + '–' + (n + count - 1));
+    $('pageRange').textContent =
+      [start, printed, count].every((n) => Number.isInteger(n) && n >= 1) &&
+      count <= 10
+        ? 'PDF 第 ' +
+          range(start) +
+          ' 页 → 教材第 ' +
+          range(printed) +
+          ' 页。请核对印刷页码，封面和目录也占 PDF 页数。'
+        : '请填写正整数，每批可解析 1–10 页。';
+  };
+  pageRange();
+  on('pages', pageRange, 'input');
   form('classForm', {
     date: ['课堂日期', 'date', today()],
     courseId: ['教材', {}],

@@ -176,7 +176,7 @@ Last Saturday, Emma and her father went to a little park near their home. It was
           </p>
         </section>
         <section class="panel">
-          <h2>美式朗读</h2>
+          <h2>英语朗读</h2>
           <div class="row">
             <div>
               <label for="model">模型</label
@@ -320,9 +320,34 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             可直接调整开始日期和天数。点击「生成课件」才会调用模型。
           </p>
           <div id="dailyForm" class="grid"></div>
-          <div id="dailyVoice" class="grid"></div>
+          <h2 class="voiceHeading">朗读音色</h2>
+          <div id="dailyVoice" class="grid">
+            <label
+              >音色安排<select id="voiceMode">
+                <option value="fixed">固定一种</option>
+                <option value="random">每天随机</option>
+              </select></label
+            >
+          </div>
+          <div id="randomVoices" hidden>
+            <p class="muted">
+              同一天的课件使用同一音色，选中的音色轮完再重复。<span
+                id="voiceTip"
+              ></span>
+            </p>
+            <details id="voicePicker">
+              <summary id="voiceSummary"></summary>
+              <div class="actions">
+                <button id="voicePreset">英美各两种</button>
+                <button id="clearVoices">清空选择</button>
+              </div>
+              <div id="voicePool"></div>
+            </details>
+            <div id="voiceSchedule" aria-live="polite"></div>
+            <button id="shuffleVoices">换个顺序</button>
+          </div>
           <p class="muted">
-            仅用于本次生成。多日或多篇会逐篇保存，每篇一次请求，格式错误最多重试一次。请先检查资料和费用，确认文字后再合成音频。
+            多日或多篇会逐篇保存，每篇一次请求，格式错误最多重试一次。请先检查资料和费用，确认文字后再合成音频。
           </p>
           <div class="actions">
             <button id="generateDaily" class="primary">生成课件</button
@@ -421,7 +446,23 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <input type="file" id="pdf" accept=".pdf" /><label
             >已保存的文件<select id="pdfChoice"></select
           ></label>
+          <details>
+            <summary>如何填写两种页码？</summary>
+            <p>
+              PDF
+              从文件第一页开始数，包含封面和目录。先用「查看原页与文字」找到印有目标页码的那一页，此操作只预览起始页。
+            </p>
+            <p>
+              例如 PDF 第 65 页印着教材第 57 页，要解析教材第 57–62 页，依次填
+              65、57、6。若有插页或跳页，请拆成几批。
+            </p>
+            <p>
+              扫描版预览可能只有图片。解析后请到上方「知识点与原文」查看 /
+              编辑，核对后选「已核实」并保存知识点。教材进度需另行保存。
+            </p>
+          </details>
           <div id="pages" class="grid"></div>
+          <p id="pageRange" class="muted" aria-live="polite"></p>
           <div class="actions">
             <button id="showPage">查看原页与文字</button
             ><button id="parsePage">AI 分批解析所选页</button>
