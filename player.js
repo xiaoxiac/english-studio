@@ -233,18 +233,30 @@ function sentencePlaybackStart(index) {
     : 0;
   return Math.max(0, earliest, current.start - 0.16);
 }
-function playSegment(i, referenceEnd) {
+function sentencePlaybackEnd(index, duration) {
+  const current = rows[index];
+  const end = Math.min(current.end, duration);
+  if (current.endManual || !source?.timed) return end;
+  const nextStart = rows[index + 1]?.start;
+  // Count only the available gap. Leave room for the player's polling delay.
+  const limit = Number.isFinite(nextStart) ? nextStart - 0.04 : duration;
+  return Math.max(end, Math.min(end + 0.24, limit, duration));
+}
+function playSegment(i, referenceLast) {
   if (!ready()) return;
   if (!Number.isFinite(audio.duration) || !audio.duration) {
     $('alignment').textContent = '音频时长尚不可用，请等待加载完成或重新导入。';
     return;
   }
-  let r = rows[i];
+  const r = rows[i],
+    last = referenceLast ?? i;
+  const end = rows[last]?.end;
   if (
     r.start === null ||
     r.end === null ||
     r.end <= r.start ||
-    (referenceEnd ?? r.end) > audio.duration + 0.1
+    !Number.isFinite(end) ||
+    end > audio.duration + 0.1
   ) {
     alert('此句缺少有效时间戳，请手动设置起止点或生成带时间戳的音频。');
     return;
@@ -253,9 +265,9 @@ function playSegment(i, referenceEnd) {
   mode = 'segment';
   segment = {
     start: sentencePlaybackStart(i),
-    end: Math.min(referenceEnd ?? r.end, audio.duration),
+    end: sentencePlaybackEnd(last, audio.duration),
   };
-  remain = referenceEnd === undefined ? Number($('repeat').value) : 1;
+  remain = referenceLast === undefined ? Number($('repeat').value) : 1;
   audio.currentTime = segment.start;
   playing();
 }
@@ -742,7 +754,7 @@ function answerReference(answer) {
       .every((r) => Number.isFinite(r.start) && r.end > r.start)
   )
     return;
-  return { index, end: rows[last].end };
+  return { index, last };
 }
 async function playSavedSpeech(text, button) {
   const payload = requestBody(text, true);
@@ -782,7 +794,7 @@ function answerDetails(answer) {
     details.append(
       btn('播放参考音频', (event) => {
         const ref = answerReference(answer);
-        if (ref) playSegment(ref.index, ref.end);
+        if (ref) playSegment(ref.index, ref.last);
         else playSavedSpeech(answer, event.currentTarget).catch(showError);
       }),
     );

@@ -334,6 +334,40 @@ try {
     }),
     [0.84, 1],
   );
+  assert.deepEqual(
+    await run(() => {
+      const original = rows;
+      rows = [
+        { start: 0, end: 0.4 },
+        { start: 0.55, end: 0.72 },
+        { start: 0.71, end: 0.92 },
+      ];
+      const values = [
+        sentencePlaybackEnd(0, 1),
+        sentencePlaybackEnd(1, 1),
+        sentencePlaybackEnd(2, 1),
+      ];
+      rows[0].endManual = true;
+      values.push(sentencePlaybackEnd(0, 1));
+      rows = original;
+      return values.map((n) => Math.round(n * 1000));
+    }),
+    [510, 720, 1000, 400],
+  );
+  await run(() => {
+    $('repeat').value = '2';
+    window.originalSentences = rows;
+    rows = [{ ...rows[0], end: 0.55 }];
+    playSegment(0);
+  });
+  await wait(() => mode === 'gap');
+  assert.ok(await run(() => audio.currentTime >= 0.78 && remain === 1));
+  await wait(() => mode === 'idle' && remain === 0);
+  await run(() => {
+    rows = window.originalSentences;
+    delete window.originalSentences;
+    $('repeat').value = '1';
+  });
   await page.locator('#qa button').first().click();
   await wait(() => !questionAudio.paused);
   await page.locator('#qa details summary').click();
