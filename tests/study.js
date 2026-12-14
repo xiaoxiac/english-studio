@@ -186,8 +186,61 @@ try {
   await page.click('#resumePdf');
   await wait(() => !tasks.size && !$('resumePdf').hidden);
   assert.equal(await page.evaluate(() => window.calls), 1);
+  const oldPdf = await page.inputValue('#pdfChoice');
+  const newPdf = 'pdf:target:' + oldPdf.split(':').at(-1);
+  await page.evaluate(async (next) => {
+    await put('textbooks', {
+      id: 'target',
+      name: 'Target',
+      progress: '第 52 页',
+    });
+    await put('textbooks', {
+      id: next + ':2',
+      courseId: 'target',
+      name: 'Existing',
+    });
+    await refresh();
+  }, newPdf);
+  await page.click('#transferPanel summary');
+  await page.selectOption('#transferTarget', 'target');
+  await page.click('#transferPdf');
+  await wait(() => $('transferStatus').textContent.includes('已停止转移'));
+  assert.ok(
+    await page.evaluate(async (id) => !!(await get('files', id))?.blob, oldPdf),
+  );
+  await page.evaluate(
+    async (id) => removeRecord('textbooks', id + ':2'),
+    newPdf,
+  );
+  await page.click('#transferPdf');
+  await wait(() => $('transferStatus').textContent.includes('已转移 1 页'));
+  assert.equal(await page.inputValue('#pdfChoice'), newPdf);
+  assert.deepEqual(
+    await page.evaluate(
+      async ([oldId, id]) => {
+        const row = await get('textbooks', id + ':2');
+        const job = await get('syncLocal', pdfKey(id));
+        return [
+          row.courseId,
+          row.page,
+          !!(await get('files', row.imageId))?.blob,
+          !!(await get('files', id))?.blob,
+          !!(await get('files', oldId)),
+          !!(await get('syncLocal', pdfKey(oldId))),
+          job.todo,
+          window.calls,
+        ];
+      },
+      [oldPdf, newPdf],
+    ),
+    ['target', '1', true, true, false, false, [3, 5], 1],
+  );
   await page.reload();
   await unlockLocal(page);
+  await page.evaluate(async () => {
+    $('bookId').value = 'target';
+    await selectBook();
+  });
   await mock();
   await page.evaluate(() => {
     view('books');
@@ -242,6 +295,41 @@ try {
   console.log(
     'PASS real multi-page PDF rendering, skip, pause, reload, resume, separate failure retry and verification',
   );
+  // Edit the second page while the first page remains expanded.
+  const second = page.locator('#bookList details').nth(1);
+  await second.locator('summary').click();
+  await second.getByText('编辑', { exact: true }).click();
+  await page.fill('#material-text', 'Manual change');
+  await page.click('#saveMaterial');
+  await wait(() => !$('saveMaterial').disabled);
+  assert.equal(await second.locator('pre').isVisible(), true);
+  assert.match(await second.innerText(), /Manual change/);
+  await page.evaluate(() => {
+    window.calls = 0;
+    window.failOnce = true;
+  });
+  await second.getByText('重新解析', { exact: true }).click();
+  await wait(() => window.calls === 1 && !pdfRunning && !tasks.size);
+  assert.match(await second.innerText(), /Manual change/);
+  await second.getByText('重新解析', { exact: true }).click();
+  await wait(() => window.calls === 2 && !pdfRunning && !tasks.size);
+  assert.doesNotMatch(await second.innerText(), /Manual change/);
+  assert.equal(await page.evaluate(() => window.calls), 2);
+  await page.selectOption('#pdfMode', 'selection');
+  await page.fill('#pages-start', '3');
+  await page.fill('#pages-printed', '2');
+  await page.fill('#pages-count', '1');
+  await page.check('#redoPages');
+  await page.click('#parsePage');
+  await wait(() => window.calls === 3 && !tasks.size && !pdfRunning);
+  assert.equal(await page.evaluate(() => window.calls), 3);
+  assert.equal(await page.isChecked('#redoPages'), false);
+  await second.getByText('删除', { exact: true }).click();
+  await wait(() => !pdfRunning && state.books.length === 4);
+  assert.equal(
+    await page.evaluate(async (id) => !!(await get('files', id))?.blob, newPdf),
+    true,
+  );
   await page.click('nav [data-view="options"]');
   await page.click('#portable > summary');
   const download = async (id) => {
@@ -256,7 +344,7 @@ try {
     json,
     /private_marker|raw_marker|imageId|pdfId|shortcut|apiKey/,
   );
-  assert.equal(JSON.parse(json).data.textbooks.length, 2);
+  assert.equal(JSON.parse(json).data.textbooks.length, 3);
   assert.equal(await page.isChecked('#allowPlain'), false);
   const markdown = await download('portableMd');
   assert.match(markdown, /Test student/);
@@ -265,6 +353,14 @@ try {
   const extra = await download('portableJson');
   assert.match(extra, /raw_marker/);
   assert.doesNotMatch(extra, /private_marker/);
+  await page.click('nav [data-view="books"]');
+  await page.locator('#pdfPanel details').last().locator('summary').click();
+  await page.click('#deletePdf');
+  await wait(() => !pdfRunning && state.books.length === 2);
+  assert.equal(
+    await page.evaluate(async (id) => !!(await get('files', id)), newPdf),
+    false,
+  );
   const other = await fresh();
   await other.click('nav [data-view="options"]');
   const importJson = async (s) =>
@@ -290,7 +386,7 @@ try {
       state.events.some((e) => e.type === 'period_summary'),
       document.documentElement.scrollWidth <= innerWidth,
     ]),
-    ['Test student', 'What? | School.', 2, true, true],
+    ['Test student', 'What? | School.', 3, true, true],
   );
   assert.deepEqual(errors, []);
   console.log(

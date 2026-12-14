@@ -205,6 +205,46 @@ const formatExample = {
   ],
   reviewSuggestions: ['具体练习方法'],
 };
+// A batch still requests one lesson per API call. Only accept a unique
+// candidate for this date, then run the same strict checks as a direct reply.
+function dailyLessonObject(result, date) {
+  let value = result;
+  for (let depth = 0; depth < 5; depth++) {
+    if (typeof value === 'string') {
+      value = jsonOutput(value);
+    } else if (Array.isArray(value)) {
+      const matches =
+        value.length === 1
+          ? value
+          : value.filter((item) => item?.date === date);
+      check(
+        matches.length === 1,
+        '请只返回 ' + date + ' 的一篇课件，最外层使用 JSON 对象',
+      );
+      value = matches[0];
+    } else {
+      check(
+        value && typeof value === 'object',
+        '课件内容为空，请返回一篇课件对象',
+      );
+      if ('listeningText' in value || 'text' in value) return value;
+      const wrappers = [
+        'lesson',
+        'lessons',
+        'articles',
+        'days',
+        'data',
+        'result',
+        'items',
+        'materials',
+        date,
+      ].filter((k) => Object.hasOwn(value, k));
+      if (wrappers.length !== 1) return value;
+      value = value[wrappers[0]];
+    }
+  }
+  throw Error('课件嵌套层级过多，请直接返回单篇课件');
+}
 function normalizeLesson(obj, config) {
   check(obj && typeof obj === 'object', '课件应为 JSON 对象');
   const text = obj.listeningText ?? obj.text;
@@ -766,7 +806,7 @@ function buildContext(
 function promptFor(ctx) {
   const c = ctx.config;
   return (
-    '你是儿童英语教师。先分析学习记录、确定目标，生成一篇原创、贴近儿童生活的自然美式英语听力课和配套练习。自检教材相关性、难度、语言和答案一致性。只返回一个 JSON 对象，格式如下\n' +
+    '你是儿童英语教师。先分析学习记录、确定目标，生成一篇原创、贴近儿童生活的自然美式英语听力课和配套练习。自检教材相关性、难度、语言和答案一致性。本次调用只生成指定日期的一篇，连续计划仅供参考。最外层必须是单篇 JSON 对象，不要返回数组、多个日期或包装字段，格式如下\n' +
     stringify(formatExample) +
     '\n必须使用 ' +
     c.date +

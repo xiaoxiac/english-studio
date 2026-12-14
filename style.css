@@ -923,3 +923,182 @@ body.initializing nav {
   padding: 8px 12px;
   background: #cb842b12;
 }
+
+#books .panel {
+  padding: 16px;
+  margin-bottom: 12px;
+}
+#books h1 {
+  font-size: 24px;
+  margin: 6px 0 12px;
+}
+#books h2 {
+  font-size: 18px;
+  margin: 0;
+}
+#books label {
+  margin: 6px 0;
+}
+#books .muted {
+  font-size: 13px;
+  margin: 6px 0;
+}
+#books :is(input:not([type='checkbox']), select) {
+  min-height: 42px;
+  padding: 8px;
+}
+#bookForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 8px;
+}
+#saveBook {
+  margin-bottom: 6px;
+}
+#bookMetadata {
+  grid-column: 1/-1;
+}
+#materialEditor #material {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+#material label:has(#material-name),
+#material label:has(#material-source),
+#material label:has(input[type='checkbox']) {
+  grid-column: 1/-1;
+}
+#books p:empty {
+  display: none;
+}
+#books #bookList details {
+  margin: 0;
+}
+#bookList summary {
+  cursor: pointer;
+}
+#bookMetadata {
+  padding: 10px 0 0;
+  margin-top: 12px;
+}
+#pdfPanel > summary {
+  color: var(--accent);
+}
+#materialEditor {
+  width: min(630px, 94vw);
+  max-height: 85dvh;
+  padding: 16px;
+}
+#materialEditor .actions {
+  position: sticky;
+  bottom: -16px;
+  background: var(--panel);
+  padding: 10px 0 16px;
+  margin: 0;
+  justify-content: end;
+}
+#materialEditor textarea {
+  min-height: 135px;
+}
+#materialError,
+#books button.danger {
+  color: #ac4736;
+}
+.materialHeading,
+.materialTools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.materialTools select {
+  width: 110px;
+  flex-shrink: 0;
+}
+.materialHeading button,
+#bookList button {
+  font-size: 14px;
+  padding: 8px 10px;
+  min-height: 38px;
+}
+#bookList details {
+  padding: 0;
+}
+#bookList summary {
+  display: grid;
+  grid-template-columns: 46px 1fr auto 10px;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 8px 0;
+}
+#bookList summary::-webkit-details-marker {
+  display: none;
+}
+#bookList summary::after {
+  content: '›';
+  color: var(--muted);
+  font-size: 20px;
+}
+#bookList [open] summary::after {
+  transform: rotate(90deg);
+}
+.pageNo {
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.pageTitle {
+  min-width: 0;
+}
+.pageTitle b,
+.pageTitle small {
+  display: block;
+}
+#bookList details:not([open]) .pageTitle b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#bookList .verified {
+  color: var(--accent);
+}
+#bookList .pending {
+  color: #9b6019;
+}
+#bookList pre {
+  margin: 4px 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+#bookList .actions {
+  margin: 6px 0 14px;
+  gap: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  #bookList .pending {
+    color: #f9c77f;
+  }
+  #books button.danger,
+  #materialError {
+    color: #ffad9b;
+  }
+}
+
+#verifyPages:not([hidden]) {
+  position: fixed;
+  z-index: 8;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  color: white;
+  background: #135644;
+  padding: 10px 16px;
+  border-radius: 18px;
+  box-shadow: 0 4px 14px #0002;
+}
+#materialsPanel:has(#verifyPages:not([hidden])) {
+  padding-bottom: 80px;
+}

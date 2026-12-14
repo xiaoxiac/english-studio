@@ -426,3 +426,24 @@ test('textbook extraction accepts table rows, lists, numbers and omitted fields 
   ])
     assert.throws(() => env.normalizeTextbookPage(v));
 });
+
+test('daily replies accept only unambiguous wrappers and retain content checks', () => {
+  const item = { date: cfg.date, listeningText: 'A sample.' };
+  for (const value of [
+    [item],
+    { lessons: [item] },
+    JSON.stringify([item]),
+    [{ ...item, date: '2025-01-01' }, item],
+  ]) {
+    const result = env.dailyLessonObject(value, cfg.date);
+    assert.equal(result.date, cfg.date);
+    assert.throws(() => env.normalizeLesson(result, cfg), /标题/);
+  }
+  for (const value of [
+    [],
+    [item, item],
+    null,
+    [{ date: '2025-01-01' }, { date: '2025-01-02' }],
+  ])
+    assert.throws(() => env.dailyLessonObject(value, cfg.date));
+});

@@ -277,7 +277,12 @@ try {
               content:
                 dailyCalls === 1 && !Array.isArray(content) && !synthesisCalls
                   ? 'invalid'
-                  : JSON.stringify(value),
+                  : JSON.stringify(
+                      typeof content === 'string' &&
+                        content.includes('这是连续训练')
+                        ? [value]
+                        : value,
+                    ),
             },
             finish_reason: 'stop',
           },

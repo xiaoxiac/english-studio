@@ -176,6 +176,7 @@ async function refresh() {
   );
   options($('dailyForm-courseId'), { '': '近期主教材', ...courses });
   options($('bookId'), { '': '＋ 添加教材', ...courses });
+  options($('transferTarget'), { '': '请选择目标教材', ...courses });
   options($('classForm-courseId'), { '': '未指定', ...courses });
   options(
     $('recordCourse'),
@@ -1050,6 +1051,7 @@ on('generateDaily', () =>
         cfg.date + ' · 生成 ' + (i + 1) + ' / ' + c.days * c.articles;
       const { value, entry, raw } = await provider.chat({
         task: '每日课件',
+        lessonDate: cfg.date,
         model: c.model,
         prompt: promptFor(ctx),
         media: await materialImages(ctx),

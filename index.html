@@ -473,10 +473,6 @@ What would you do if you found an injured bird? | I would ask an adult for help 
         <h1>教材与进度</h1>
         <section class="panel">
           <label>当前教材<select id="bookId"></select></label>
-          <p class="muted">
-            当前进度只填最近实际学到的位置，例如「第 62
-            页」。跳页、旧进度、复习安排请放在历史资料中。页码不代表已掌握。
-          </p>
           <div id="bookForm"></div>
           <p id="progressSource" class="muted"></p>
           <details id="bookHistory" hidden>
@@ -485,34 +481,24 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           </details>
           <button id="saveBook" class="primary">保存教材与进度</button>
         </section>
-        <section class="panel">
-          <h2>知识点与原文</h2>
-          <p>
-            课堂分析和每日练习使用已核实的知识点，不会自动查找网上教材或阅读整本
-            PDF。按当前页、前 5 页、固定与相关条目择优取材，后 2
-            页只供预习。未填写进度时请先选定页码或固定条目。
-          </p>
-          <p id="materialSummary" class="muted"></p>
-          <div id="material"></div>
-          <div class="actions">
-            <button id="saveMaterial" class="primary">保存知识点</button
-            ><button id="newMaterial">新建条目</button>
-          </div>
-          <label
-            >按单元、课次、页码或词汇检索<input id="bookSearch" type="search"
-          /></label>
-          <button id="verifyPages">确认勾选的知识点</button>
-          <div id="bookList"></div>
-        </section>
-        <section class="panel">
-          <h2>教材 PDF</h2>
+        <details id="pdfPanel" class="panel" open>
+          <summary>教材 PDF · 导入、解析与转移</summary>
           <p class="muted">
-            仅导入有权使用的教材。默认存于本机，按需读取所选页。AI
-            解析发送页面图片与提取文字，单独计费。
+            请仅上传有权使用的教材。AI 逐页发送图片和提取文字，按页计费。
           </p>
           <input type="file" id="pdf" accept=".pdf" /><label
             >已保存的文件<select id="pdfChoice"></select
           ></label>
+          <details id="transferPanel">
+            <summary>转移到其他教材</summary>
+            <p class="muted">
+              转移所选
+              PDF、页面图、已解析内容及本机任务。保留印刷页码和核实状态，两本教材的学习进度各自保留。
+            </p>
+            <label>目标教材<select id="transferTarget"></select></label>
+            <button id="transferPdf">确认转移 PDF 和已解析页面</button>
+            <p id="transferStatus" role="status"></p>
+          </details>
           <details>
             <summary>如何填写两种页码？</summary>
             <p>
@@ -524,7 +510,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
               65、57、6。若有插页或跳页，请拆成几批。
             </p>
             <p>
-              扫描版预览可能只有图片。解析后请到上方「知识点与原文」查看 /
+              扫描版预览可能只有图片。解析后请到下方「知识点与原文」查看 /
               编辑，核对后选「已核实」并保存知识点。教材进度需另行保存。
             </p>
           </details>
@@ -541,6 +527,13 @@ What would you do if you found an injured bird? | I would ask an adult for help 
               id="pdfSkip"
               placeholder="如 1-4, 8, 21（封面、目录等）"
           /></label>
+          <label
+            ><input
+              type="checkbox"
+              id="redoPages"
+              autocomplete="off"
+            />重新解析范围内已保存的页面（再次计费）</label
+          >
           <p id="pageRange" class="muted" aria-live="polite"></p>
           <div class="actions">
             <button id="showPage">查看原页与文字</button
@@ -555,6 +548,53 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           </div>
           <canvas id="canvas" hidden></canvas>
           <pre id="extracted"></pre>
+          <details>
+            <summary>删除文件与解析内容</summary>
+            <button id="deletePdf" class="danger">
+              删除所选 PDF 和关联页面
+            </button>
+          </details>
+        </details>
+        <section class="panel" id="materialsPanel">
+          <div class="materialHeading">
+            <h2>知识点与原文</h2>
+            <button id="newMaterial">＋ 新建</button>
+          </div>
+          <p id="materialSummary" class="muted"></p>
+          <div class="materialTools">
+            <input
+              id="bookSearch"
+              aria-label="搜索教材"
+              placeholder="页码、单元、词汇或原文"
+              type="search"
+            />
+            <select id="materialFilter" aria-label="核实状态">
+              <option value="">全部状态</option>
+              <option value="pending">待核实</option>
+              <option value="parent_confirmed">已核实</option>
+            </select>
+          </div>
+          <div class="materialHeading">
+            <small class="muted" id="materialCount"></small
+            ><button id="verifyPages" hidden>确认勾选的知识点</button>
+          </div>
+          <div id="bookList"></div>
+          <dialog id="materialEditor" aria-labelledby="editorHeading">
+            <h2 id="editorHeading">编辑知识点</h2>
+            <div id="material"></div>
+            <p role="alert" id="materialError"></p>
+            <div class="actions">
+              <button id="cancelMaterial">取消</button
+              ><button id="saveMaterial" class="primary">保存知识点</button>
+            </div>
+          </dialog>
+          <details>
+            <summary>生成练习时如何取材？</summary>
+            <p>
+              分析课堂和生成练习时优先使用已核实的当前页、前 5
+              页、固定与相关条目，后 2 页只供预习。教材进度请单独填写。
+            </p>
+          </details>
         </section>
       </article>
       <article id="classroom" hidden>

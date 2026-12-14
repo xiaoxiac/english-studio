@@ -63,6 +63,160 @@ document.addEventListener('visibilitychange', () => {
   if (localKeys) taskState();
 });
 const pdfKey = (id) => 'pdf-job:' + id;
+// The PDF hash is stable, but the file, page, image and job keys include
+// the course ID. Commit all changes in one encrypted database transaction.
+async function transferPdfRecords(source, target, pdfId, pages) {
+  const prefix = 'pdf:' + source + ':';
+  check(
+    pdfId.startsWith(prefix) && target && target !== source,
+    '请选择另一册目标教材',
+  );
+  const nextPdf = 'pdf:' + target + ':' + pdfId.slice(prefix.length);
+  await transact(['textbooks', 'files', 'syncLocal'], 'readwrite', (s) => {
+    function read(table, id, apply) {
+      const req = s(table).get(id);
+      req.onsuccess = () => apply(req.result);
+    }
+    function move(table, oldId, newId, row) {
+      read(table, newId, (existing) => {
+        check(
+          !existing,
+          '目标教材已有相同页面或解析任务，已停止转移，请先核对两边内容',
+        );
+        s(table).put({ ...row, id: newId });
+        if (table === 'files') removeBookFile(s, oldId);
+        else s(table).delete(oldId);
+      });
+    }
+    for (const courseId of [source, target])
+      read('textbooks', courseId, (book) =>
+        check(book && !book.courseId, '教材已变更，请刷新后重试'),
+      );
+    read('files', pdfId, (file) => {
+      check(
+        file?.blob && file.courseId === source,
+        '请在原来上传 PDF 的设备上操作',
+      );
+      read('files', nextPdf, (existing) => {
+        check(!existing || existing.courseId === target, '目标文件归属异常');
+        if (!existing?.blob)
+          s('files').put({ ...file, id: nextPdf, courseId: target });
+        removeBookFile(s, pdfId);
+      });
+    });
+    const all = s('textbooks').getAll();
+    all.onsuccess = () => {
+      const current = all.result.filter((b) => b.pdfId === pdfId);
+      check(current.length === pages.length, '页面数量已变化，请重新确认');
+      for (const row of current) {
+        const id = nextPdf + ':' + row.pdfPage;
+        check(
+          row.courseId === source &&
+            row.id === pdfId + ':' + row.pdfPage &&
+            row.imageId === 'image:' + row.id,
+          '页面关联异常，已停止转移',
+        );
+        const imageId = 'image:' + id;
+        read('files', row.imageId, (image) => {
+          check(image?.blob, '缺少本机页面图，请在原解析设备操作');
+          move('files', row.imageId, imageId, image);
+        });
+        const relink = (b) => ({
+          ...b,
+          id,
+          courseId: target,
+          pdfId: nextPdf,
+          imageId,
+        });
+        const updated = relink(row);
+        if (row.history) updated.history = row.history.map(relink);
+        move('textbooks', row.id, id, updated);
+      }
+    };
+    read('syncLocal', pdfKey(pdfId), (job) => {
+      if (job)
+        move('syncLocal', job.id, pdfKey(nextPdf), {
+          ...job,
+          courseId: target,
+          pdfId: nextPdf,
+        });
+    });
+  });
+  return nextPdf;
+}
+on('transferPdf', async () => {
+  const source = course(),
+    target = $('transferTarget').value,
+    pdfId = $('pdfChoice').value;
+  check(
+    pdfId && target && target !== source,
+    '请选择已保存的 PDF 和另一册目标教材',
+  );
+  check(!cloud.bookDirty, '请先保存教材和知识点编辑');
+  check(!cloud.controller, '请等待同步完成后再转移');
+  const pages = state.books.filter((b) => b.pdfId === pdfId);
+  const label = (id) => $(id).selectedOptions[0].textContent;
+  if (
+    !confirm(
+      '将「' +
+        label('pdfChoice') +
+        '」及 ' +
+        pages.length +
+        ' 页解析结果从「' +
+        label('bookId') +
+        '」转到「' +
+        label('transferTarget') +
+        '」？无需重新解析。',
+    )
+  )
+    return;
+  const status = $('transferStatus');
+  status.textContent = '正在转移，请保持页面在前台…';
+  const controls = [
+    'bookId',
+    'deletePdf',
+    'newMaterial',
+    'verifyPages',
+    'transferTarget',
+    'pdfChoice',
+    'pdf',
+    'saveBook',
+    'saveMaterial',
+    'parsePage',
+    'resumePdf',
+    'retryPdf',
+  ]
+    .map($)
+    .filter((node) => !node.disabled);
+  controls.forEach((node) => (node.disabled = true));
+  try {
+    const nextPdf = await navigator.locks.request(
+      'studio-pdf',
+      { ifAvailable: true },
+      (lock) => {
+        check(lock, '请先暂停本机正在进行的教材解析');
+        return transferPdfRecords(source, target, pdfId, pages);
+      },
+    );
+    await refresh();
+    $('bookId').value = target;
+    $('bookSearch').value = '';
+    await selectBook();
+    $('pdfPanel').open = true;
+    $('pdfChoice').value = nextPdf;
+    await pdfStatus();
+    await jobListUI();
+    status.textContent =
+      '已转移 ' + pages.length + ' 页，当前已切换到目标教材。';
+    notify(status.textContent);
+  } catch (error) {
+    status.textContent = safeMessage(error.message);
+    throw error;
+  } finally {
+    controls.forEach((node) => (node.disabled = false));
+  }
+});
+
 // Keep only local, predefined descriptions. API responses may contain student data.
 function pdfFailure(error) {
   const message = String(error?.message || '');
@@ -145,6 +299,8 @@ async function pdfStatus() {
   const j = id ? await get('syncLocal', pdfKey(id)) : null;
   if (id !== $('pdfChoice').value || pdfRunning) return;
   $('pdfStatus').textContent = j ? pageSummary(j) : '';
+  if (j?.todo.length || j?.active || j?.failed.length)
+    $('pdfPanel').open = true;
   $('pdfIssues').textContent = j ? pdfFailures(j) : '';
   $('resumePdf').hidden = !j?.todo.length;
   $('retryPdf').hidden = !(j?.failed.length || j?.active);
@@ -166,6 +322,7 @@ async function jobListUI() {
         view('books');
         $('bookId').value = j.courseId;
         await selectBook();
+        $('pdfPanel').open = true;
         $('pdfChoice').value = j.pdfId;
         await pdfStatus();
         $('pdfStatus').scrollIntoView({ block: 'center' });
@@ -237,6 +394,161 @@ function emptyPage(text) {
       return false;
   return true;
 }
+function shouldRedo(job, n, page) {
+  return job.redo?.[n] === (page.updatedAt || '');
+}
+
+async function withBookLock(work) {
+  check(!pdfRunning && !cloud.controller, '请先暂停解析并等待同步完成');
+  check(!cloud.bookDirty, '请先保存教材编辑');
+  return navigator.locks.request(
+    'studio-pdf',
+    { ifAvailable: true },
+    async (lock) => {
+      check(lock, '其他页面正在处理教材，请稍后重试');
+      const enabled = [
+        'bookId',
+        'saveBook',
+        'pdfChoice',
+        'pdf',
+        'transferPdf',
+        'deletePdf',
+        'showPage',
+        'parsePage',
+        'resumePdf',
+        'retryPdf',
+        'newMaterial',
+        'verifyPages',
+      ]
+        .map($)
+        .filter((node) => !node.disabled);
+      enabled.forEach((node) => (node.disabled = true));
+      pdfRunning = true;
+      try {
+        return await work();
+      } finally {
+        pdfRunning = false;
+        enabled.forEach((node) => (node.disabled = false));
+        await pdfStatus();
+      }
+    },
+  );
+}
+async function redoOnePage(row) {
+  check(!tasks.size, '请先等待其他任务完成');
+  check(
+    confirm(
+      '重新解析 PDF 第 ' +
+        row.pdfPage +
+        ' 页（教材第 ' +
+        row.page +
+        ' 页）？将再次计费。成功后替换原文及人工编辑并标为待核实，失败保留原记录。',
+    ),
+    '已取消',
+  );
+  await withBookLock(async () => {
+    $('pdfChoice').value = row.pdfId;
+    check($('pdfChoice').value, '请先在当前教材导入原 PDF');
+    await run(async (signal) => {
+      $('progress').textContent = '正在重新解析 PDF 第 ' + row.pdfPage + ' 页';
+      const source = await renderPage(row.pdfPage);
+      check(!emptyPage(source.text), '该页为空，已保留原记录');
+      await extractPage(
+        { ...row, model: settings.vision },
+        row.pdfPage,
+        row.page,
+        source,
+        signal,
+        row,
+      );
+    });
+    await refresh();
+    await renderUsage();
+  });
+  locateMaterial(row.id);
+  notify('本页已重新解析，请核对内容');
+}
+async function deleteMaterial(single) {
+  const pdfId = single ? single.pdfId : $('pdfChoice').value;
+  const courseId = course();
+  check(single || pdfId, '请先选择文件');
+  const pages = single
+    ? [single]
+    : state.books.filter((b) => b.pdfId === pdfId);
+  const description = single
+    ? '删除「' +
+      single.name +
+      '」' +
+      (single.page ? '第 ' + single.page + ' 页' : '') +
+      '的知识点、编辑历史和页面图？保留原 PDF。'
+    : '删除「' +
+      $('pdfChoice').selectedOptions[0].textContent +
+      '」、关联的 ' +
+      pages.length +
+      ' 页内容、页面图和本机任务？';
+  if (
+    !confirm(description + ' 启用同步后删除会传播到其他设备。此操作无法撤销。')
+  )
+    return;
+  await withBookLock(async () => {
+    await transact(['textbooks', 'files', 'syncLocal'], 'readwrite', (s) => {
+      const request = s('textbooks').getAll();
+      request.onsuccess = () => {
+        const current = request.result.filter((b) =>
+          single ? b.id === single.id : b.pdfId === pdfId,
+        );
+        const expected = new Map(pages.map((b) => [b.id, JSON.stringify(b)]));
+        check(
+          current.length === pages.length &&
+            current.every(
+              (b) =>
+                b.courseId === courseId &&
+                expected.get(b.id) === JSON.stringify(b),
+            ),
+          '内容已变化，请刷新后确认',
+        );
+        for (const b of current) {
+          s('textbooks').delete(b.id);
+          if (b.imageId === 'image:' + b.id) removeBookFile(s, b.imageId);
+        }
+      };
+      if (!single) {
+        check(pdfId.startsWith('pdf:' + courseId + ':'), '请核对文件所属教材');
+        removeBookFile(s, pdfId);
+        s('syncLocal').delete(pdfKey(pdfId));
+      } else if (pdfId) {
+        const task = s('syncLocal').get(pdfKey(pdfId));
+        task.onsuccess = () => {
+          const j = task.result,
+            n = single.pdfPage;
+          if (!j?.pages.includes(n)) return;
+          if (!j.todo.length && !j.failed.length && !j.active) {
+            s('syncLocal').delete(j.id);
+            return;
+          }
+          j.todo = j.todo.filter((page) => page !== n);
+          j.failed = j.failed.filter((page) => page !== n);
+          if (j.active === n) j.active = null;
+          if (j.redo) delete j.redo[n];
+          j.reason = '已删除第 ' + n + ' 页，完成数包含历史处理记录';
+          s('syncLocal').put(j);
+        };
+      }
+    });
+    await refresh();
+    if (!single) {
+      if (documentFile?.id === pdfId) {
+        await documentFile.doc.destroy();
+        documentFile = null;
+      }
+      await selectBook();
+    }
+  });
+  await jobListUI();
+  notify(single ? '已删除本条知识点' : '已删除所选 PDF 和关联页面');
+}
+on('deletePdf', () => deleteMaterial());
+
 async function planPdf(pdfId, mode) {
   const courseId = course();
   const old = await get('syncLocal', pdfKey(pdfId));
@@ -287,10 +599,22 @@ async function planPdf(pdfId, mode) {
   }
   const retry = mode === 'retry';
   const queue = retry ? j.failed : j.todo;
-  const known = new Set(
-    await transact('textbooks', 'readonly', (s) => s('textbooks').getAllKeys()),
+  const known = new Map(
+    (await allRecords('textbooks'))
+      .filter((b) => b.pdfId === pdfId)
+      .map((b) => [b.pdfPage, b]),
   );
-  const work = queue.filter((n) => !known.has(pdfId + ':' + n));
+  if (mode === 'new' && $('redoPages').checked) {
+    j.redo = {};
+    for (const n of queue) {
+      const page = known.get(n);
+      if (page) j.redo[n] = page.updatedAt || '';
+    }
+  }
+  const work = queue.filter(
+    (n) => !known.has(n) || shouldRedo(j, n, known.get(n)),
+  );
+  const replacements = work.filter((n) => known.has(n)).length;
   j.skipped += queue.length - work.length;
   if (retry) j.failed = work;
   else j.todo = work;
@@ -327,6 +651,11 @@ async function planPdf(pdfId, mode) {
     confirm(
       [
         mapping,
+        replacements
+          ? '将重新解析 ' +
+            replacements +
+            ' 个已有页面，使用本次页码映射。成功后用新内容替换原文与人工编辑，并重新标为待核实。失败保留原内容。'
+          : '',
         j.model +
           ' · 将逐页发送图片与文字，共 ' +
           work.length +
@@ -376,6 +705,11 @@ async function pdfJob(mode, signal) {
         'pdf',
         'bookId',
         'pdfChoice',
+        'transferPdf',
+        'deletePdf',
+        'redoPages',
+        'verifyPages',
+        'newMaterial',
         'pdfMode',
         'showPage',
         'parsePage',
@@ -393,6 +727,7 @@ async function pdfJob(mode, signal) {
         const plan = await planPdf(pdfId, mode);
         if (!plan) return;
         j = plan.j;
+        $('redoPages').checked = false;
         $('pdfIssues').textContent = '';
         $('pausePdf').hidden = false;
         for (const n of plan.work) {
@@ -419,9 +754,10 @@ async function pdfJob(mode, signal) {
             j.pages.length;
           $('pdfStatus').textContent = pageSummary(j);
           const existing = await get('textbooks', pdfId + ':' + n);
-          const source = existing ? null : await renderPage(n);
+          const skip = existing && !shouldRedo(j, n, existing);
+          const source = skip ? null : await renderPage(n);
           const queue = plan.retry ? j.failed : j.todo;
-          if (existing || emptyPage(source.text)) {
+          if (skip || emptyPage(source.text)) {
             queue.shift();
             j.skipped++;
           } else {
@@ -438,7 +774,14 @@ async function pdfJob(mode, signal) {
             j.active = n;
             await put('syncLocal', j);
             try {
-              await extractPage(j, n, j.printed + n - j.start, source, signal);
+              await extractPage(
+                j,
+                n,
+                j.printed + n - j.start,
+                source,
+                signal,
+                existing,
+              );
               delete j.issues[n];
               j.done++;
             } catch (e) {
@@ -482,7 +825,7 @@ on('verifyPages', async () => {
   const selected = [
     ...$('bookList').querySelectorAll('input[data-page-id]:checked'),
   ].map((input) => input.dataset.pageId);
-  check(selected.length, '请先展开「核对内容」，勾选已检查的条目');
+  check(selected.length, '请先展开教材页，勾选已检查的条目');
   check(
     confirm(
       '确认已核对 ' +

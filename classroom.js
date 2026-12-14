@@ -20,10 +20,19 @@ function setupClassroom() {
     name: '教材名称',
     edition: '版本 / 分册',
     level: '级别',
-    progress: '当前进度（只填最近学到哪一页）',
+    progress: '当前进度（印刷页码）',
     notes: ['历史资料、跳页与书目', 'area'],
     supplement: ['仅作补充资源', 'checkbox'],
   });
+  const metadata = el('details');
+  metadata.id = 'bookMetadata';
+  const grid = el('div', null, 'grid');
+  metadata.append(el('summary', '名称、版本与历史资料'), grid);
+  for (const child of [...$('bookForm').children]) {
+    if (!child.contains($('bookForm-progress'))) grid.append(child);
+  }
+  $('bookForm').append(metadata);
+  $('bookForm-progress').parentElement.after($('saveBook'));
   form('material', {
     name: '标题或篇名',
     unit: 'Unit',
@@ -398,10 +407,24 @@ async function updateFromRecording(event, book, canAuto) {
 }
 async function selectBook() {
   const id = $('bookId').value;
+
+  for (const option of $('transferTarget').options)
+    option.disabled = !!id && option.value === id;
+  $('transferTarget').value = '';
+  $('transferStatus').textContent = '';
   const selected = state.books.find((v) => v.id === id);
+  if ($('bookList').dataset.course !== id) {
+    $('bookList').dataset.course = id;
+    $('bookSearch').value = '';
+    $('materialFilter').value = '';
+    $('bookMetadata').open = !selected;
+    $('pdfPanel').open =
+      !selected || !state.books.some((b) => b.courseId === id);
+    $('redoPages').checked = false;
+  }
   fill('bookForm', selected || {});
   showBookHistory(selected);
-  clearMaterial();
+  if (!$('materialEditor').open) clearMaterial();
   renderMaterials();
   const files = await transact('files', 'readonly', (s) =>
     s('files').getAllKeys(),
@@ -472,37 +495,93 @@ function course() {
   check(id, '请先选择或保存教材');
   return id;
 }
-on('newMaterial', clearMaterial);
-on('saveMaterial', async () => {
-  const courseId = course(),
-    v = values('material');
-  check(
-    v.name || v.text || v.vocabulary || v.grammar || v.patterns,
-    '请填写教材内容',
-  );
-  const old = state.books.find((b) => b.id === materialId);
-  check(!v.includeImage || old?.imageId, '仅 PDF 解析页可附图');
-  await put(
-    'textbooks',
-    versioned(old, {
-      ...old,
-      ...v,
-      id: materialId || uid(),
-      name: v.name || '教材摘录',
-      updatedAt: now(),
-      courseId,
-    }),
-  );
-  clearMaterial();
-  await refresh();
-  cloud.bookDirty = false;
-  notify('知识点已保存');
-});
+let editingPage, priorBookDirty;
 function editMaterial(b) {
-  materialId = b.id;
-  fill('material', b);
-  $('material').scrollIntoView();
+  course();
+  check(!pdfRunning, '请先暂停解析');
+  priorBookDirty = !!cloud.bookDirty;
+  cloud.bookDirty = true;
+  editingPage = b;
+  clearMaterial();
+  if (b) {
+    materialId = b.id;
+    fill('material', b);
+  }
+  $('editorHeading').textContent = b
+    ? '编辑 · ' + (b.page ? '第 ' + b.page + ' 页' : b.name)
+    : '新建知识点';
+  $('materialError').textContent = '';
+  $('materialEditor').showModal();
+  $('materialEditor').scrollTop = 0;
 }
+function closeMaterial() {
+  cloud.bookDirty = priorBookDirty;
+  $('materialEditor').close();
+  editingPage = null;
+  clearMaterial();
+}
+on('newMaterial', () => editMaterial());
+on('cancelMaterial', closeMaterial);
+on(
+  'materialEditor',
+  (e) => {
+    e.preventDefault();
+    closeMaterial();
+  },
+  'cancel',
+);
+function locateMaterial(id) {
+  const row = [...$('bookList').children].find((d) => d.dataset.id === id);
+  if (row) {
+    row.open = true;
+    row.querySelector('summary').focus({ preventScroll: true });
+    row.querySelector('summary').scrollIntoView({ block: 'center' });
+  }
+  return !!row;
+}
+on('saveMaterial', async () => {
+  try {
+    const courseId = course(),
+      v = values('material');
+    check(
+      v.name || v.text || v.vocabulary || v.grammar || v.patterns,
+      '请填写教材内容',
+    );
+    const old = editingPage,
+      id = materialId || uid();
+    check(!v.includeImage || old?.imageId, '仅 PDF 解析页可附图');
+    await changeRecord('textbooks', id, (current) => {
+      check(
+        (!old && !current) ||
+          (old?.courseId === courseId &&
+            JSON.stringify(old) === JSON.stringify(current)),
+        '该页已变更，请先复制编辑内容并刷新后核对',
+      );
+      return versioned(current, {
+        ...current,
+        ...v,
+        id,
+        name: v.name || '教材摘录',
+        updatedAt: now(),
+        courseId,
+      });
+    });
+    closeMaterial();
+    await refresh();
+    const found = locateMaterial(id);
+    notify(found ? '知识点已保存' : '已保存，条目不在当前筛选范围');
+  } catch (error) {
+    $('materialError').textContent = safeMessage(error.message);
+  }
+});
+function updateVerifyButton() {
+  const count = $('bookList').querySelectorAll(
+    'input[data-page-id]:checked',
+  ).length;
+  $('verifyPages').hidden = !count;
+  $('verifyPages').textContent = '确认核实 ' + count + ' 条';
+}
+on('bookList', updateVerifyButton, 'change');
 function renderMaterials() {
   const id = $('bookId').value;
   const pages = state.books.filter((b) => id && b.courseId === id);
@@ -525,65 +604,115 @@ function renderMaterials() {
             : '暂无已核实内容')
         : '')
     : '';
-  const items = state.books
-    .filter(
-      (b) =>
-        b.courseId === id &&
-        [b.name, b.unit, b.lesson, b.page, b.vocabulary, b.text]
-          .join(' ')
-          .toLowerCase()
-          .includes($('bookSearch').value.toLowerCase()),
-    )
+  const search = $('bookSearch').value.trim().toLowerCase();
+  const filter = $('materialFilter').value;
+  const items = pages
+    .filter((b) => {
+      if (filter && b.verificationStatus !== filter) return false;
+      if (printedPage(search))
+        return printedPage(b.page) === printedPage(search);
+      return [b.name, b.unit, b.lesson, b.page, b.vocabulary, b.text]
+        .join(' ')
+        .toLowerCase()
+        .includes(search);
+    })
     .sort(
       (a, b) =>
         (printedPage(a.page) || Infinity) - (printedPage(b.page) || Infinity) ||
         recentFirst(a, b),
     );
-  $('bookList').replaceChildren(
+  const list = $('bookList');
+  const expanded = new Set(
+    [...list.children].filter((d) => d.open).map((d) => d.dataset.id),
+  );
+  const checked = new Map(
+    [...list.querySelectorAll('input:checked')].map((c) => [
+      c.dataset.pageId,
+      c.dataset.revision,
+    ]),
+  );
+  $('materialCount').textContent = items.length
+    ? '共 ' + items.length + ' 条 · 点标题展开'
+    : pages.length
+      ? '没有匹配条目'
+      : '可导入 PDF 或新建条目';
+  list.replaceChildren(
     ...items.map((b) => {
-      const d = el('div', null, 'question');
-      d.append(
+      const d = el('details');
+      d.dataset.id = b.id;
+      d.open = expanded.has(b.id);
+      const summary = el('summary');
+      const heading = el('span', null, 'pageTitle');
+      heading.append(el('b', b.name || '教材摘录'));
+      const parts = [b.unit, b.lesson].filter(Boolean);
+      if (parts.length) heading.append(el('small', parts.join(' · '), 'muted'));
+      summary.append(
         el(
-          'p',
-          [b.name, b.unit, b.lesson, b.page, verification[b.verificationStatus]]
-            .filter(Boolean)
-            .join(' · '),
+          'span',
+          b.page ? 'P' + (printedPage(b.page) || b.page) : '—',
+          'pageNo',
         ),
-        action('查看 / 编辑', () => editMaterial(b)),
+        heading,
+        el(
+          'small',
+          b.verificationStatus === 'parent_confirmed' ? '已核实' : '待核实',
+          b.verificationStatus === 'parent_confirmed' ? 'verified' : 'pending',
+        ),
+      );
+      const tools = el('div', null, 'actions');
+      tools.append(action('编辑', () => editMaterial(b)));
+      d.append(
+        summary,
+        el(
+          'pre',
+          [
+            b.text,
+            ...[
+              ['词汇', b.vocabulary],
+              ['语法', b.grammar],
+              ['句型', b.patterns],
+              ['目标', b.goals],
+            ]
+              .filter(([, v]) => v)
+              .map(([k, v]) => k + ' · ' + v),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        ),
       );
       if (b.verificationStatus === 'pending') {
         const choice = el('input');
         choice.type = 'checkbox';
         choice.dataset.pageId = b.id;
+        choice.dataset.revision = b.updatedAt || '';
+        choice.checked = checked.get(b.id) === choice.dataset.revision;
         const label = el('label', '我已核对本条');
         label.prepend(choice);
-        const detail = el('details');
-        detail.append(
-          el('summary', '核对内容'),
-          el(
-            'pre',
-            [b.text, b.vocabulary, b.grammar, b.patterns, b.goals]
-              .filter(Boolean)
-              .join('\n'),
-          ),
-          label,
-        );
-        d.append(detail);
+        d.append(label);
       }
-      if (b.pdfId)
-        d.append(
-          action('原始页面', async () => {
+      if (b.pdfId) {
+        tools.append(
+          action('原页', async () => {
             check(!pdfRunning, '请先暂停解析');
+            $('pdfPanel').open = true;
             $('pdfChoice').value = b.pdfId;
             await pdfStatus();
             await renderPage(b.pdfPage);
-            $('canvas').scrollIntoView();
+            $('canvas').scrollIntoView({ block: 'center' });
           }),
+          action('重新解析', () => redoOnePage(b)),
         );
+      }
+      const remove = action('删除', () => deleteMaterial(b));
+      remove.className = 'danger';
+      tools.append(remove);
+      d.append(tools);
       return d;
     }),
   );
+  updateVerifyButton();
 }
+on('materialFilter', renderMaterials, 'change');
 on('bookSearch', renderMaterials, 'input');
 on(
   'pdf',
@@ -652,6 +781,7 @@ async function extractPage(
   page,
   { text, image },
   signal,
+  previous,
 ) {
   const id = pdfId + ':' + pdfPage,
     imageId = 'image:' + id;
@@ -685,9 +815,13 @@ async function extractPage(
     await transact(['files', 'textbooks', 'usage'], 'readwrite', (s) => {
       const req = s('textbooks').get(id);
       req.onsuccess = () => {
-        if (req.result) return;
+        if (!previous && req.result) return;
+        check(
+          JSON.stringify(req.result) === JSON.stringify(previous),
+          '解析期间页面已变更',
+        );
         s('files').put({ id: imageId, blob: image });
-        s('textbooks').put(row);
+        s('textbooks').put(versioned(previous, { ...previous, ...row }));
         if (entry) s('usage').put({ ...entry, pageSaved: true });
       };
     });

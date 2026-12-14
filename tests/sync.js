@@ -218,8 +218,24 @@ try {
     });
     await put('files', {
       id: 'pdf:example:xyz',
+      courseId: 'example',
       name: 'private.pdf',
       blob: new Blob(['fake pdf']),
+    });
+    await put('textbooks', { id: 'example', name: 'Book' });
+    await put('textbooks', { id: 'target', name: 'Target' });
+    await put('textbooks', {
+      id: 'pdf:example:xyz:1',
+      pdfId: 'pdf:example:xyz',
+      courseId: 'example',
+      imageId: 'image:pdf:example:xyz:1',
+      pdfPage: 1,
+      name: 'Lesson',
+      verificationStatus: 'parent_confirmed',
+    });
+    await put('files', {
+      id: 'image:pdf:example:xyz:1',
+      blob: new Blob(['image']),
     });
     await cache('audio-a', {
       name: 'voice.mp3',
@@ -271,7 +287,7 @@ try {
   );
   assert.equal(
     [...drive.keys()].filter((k) => k.startsWith('asset-')).length,
-    2,
+    3,
   );
   for (const [name, b] of drive) {
     assert.doesNotMatch(
@@ -372,6 +388,23 @@ try {
     'RIGHT',
   );
   console.log('PASS two-way edits, deletion markers and conflict resolution');
+  await phone.evaluate(async () => {
+    await transferPdfRecords('example', 'target', 'pdf:example:xyz', [{}]);
+    await syncFixture();
+  });
+  await pc.evaluate(() => syncFixture());
+  assert.deepEqual(
+    await pc.evaluate(async () => [
+      !!(await get('files', 'pdf:example:xyz')),
+      !!(await get('textbooks', 'pdf:example:xyz:1')),
+      (await get('textbooks', 'pdf:target:xyz:1')).verificationStatus,
+      await (await localAttachment('files', 'pdf:target:xyz')).blob.text(),
+    ]),
+    [false, false, 'parent_confirmed', 'fake pdf'],
+  );
+  console.log(
+    'PASS moved textbook pages and lazy PDF attachments across devices',
+  );
   const third = await device();
   assert.match(await unlock(third), /已同步/);
   assert.equal(await third.evaluate(() => state.profile.focus), 'RIGHT');

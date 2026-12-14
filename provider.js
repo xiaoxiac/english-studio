@@ -271,6 +271,7 @@ const provider = {
     seconds,
     validate = (v) => v,
     retries = 0,
+    lessonDate,
     whole,
   }) {
     const url = endpoint(true);
@@ -363,7 +364,8 @@ const provider = {
       );
       try {
         check(filled(result), '模型没有返回正文');
-        const obj = jsonOutput(result);
+        const parsed = jsonOutput(result);
+        const obj = lessonDate ? dailyLessonObject(parsed, lessonDate) : parsed;
         check(
           obj && typeof obj === 'object' && !Array.isArray(obj),
           '模型应返回对象',

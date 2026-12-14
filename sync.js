@@ -58,7 +58,11 @@ function integrateCommit(index, commit) {
         [...cloudTables, ...binaryStores].includes(table) &&
         filled(rev) &&
         Array.isArray(parents) &&
-        (value === null ? table === 'learningEvents' : value.id === id),
+        (value === null
+          ? table === 'learningEvents' ||
+            table === 'textbooks' ||
+            (table === 'files' && /^(pdf|image):/.test(id))
+          : value.id === id),
       '云端条目无效',
     );
     if (value && binaryStores.includes(table)) {
@@ -109,8 +113,11 @@ function planChanges(index, local, decisions = new Map()) {
     const [table, id] = JSON.parse(key),
       heads = index.heads[key] || [],
       base = index.base[key];
-    const value =
-      local.get(key) ?? (binaryStores.includes(table) ? (base ?? null) : null);
+    const value = local.has(key)
+      ? local.get(key)
+      : binaryStores.includes(table)
+        ? (base ?? null)
+        : null;
     const dirty =
       base === undefined ? value !== null : !sameRecord(value, base);
     const choices = [];
@@ -153,47 +160,71 @@ function planChanges(index, local, decisions = new Map()) {
   return { writes, changes, issues };
 }
 
+// An absent attachment may only be waiting for a download. Only an explicit
+// removal can delete a previously synced file from the current snapshot.
+const removedFilePrefix = 'removed-textbook-file:';
+function removeBookFile(s, id) {
+  s('files').delete(id);
+  s('syncLocal').put({ id: removedFilePrefix + id });
+}
 async function localRows(index, options) {
   const rows = new Map(),
+    removed = [],
+    present = new Set(),
     media = [];
-  await transact([...cloudTables, ...binaryStores], 'readonly', (s) => {
-    for (const table of [...cloudTables, ...binaryStores]) {
-      const request = localKeys
-        ? s(table).openCursor('metadata')
-        : s(table).openCursor();
-      request.onsuccess = () => {
-        const c = request.result;
-        if (!c) return;
-        const key = recordKey(table, c.key),
-          r = c.value;
-        if (cloudTables.includes(table)) rows.set(key, r);
-        else {
-          const known = index.base[key];
-          const permitted =
-            table === 'files'
-              ? options.pdf && /^(pdf|image):/.test(c.key)
-              : options.audio || r.favorite;
-          if (known) rows.set(key, known);
-          if (permitted && r.blob) {
-            const { blob, lastPlayed, chunks, ...row } = r;
-            row.id = c.key;
-            const reusable =
-              known?.name === row.name && known?.size === blob.size;
-            if (reusable)
-              rows.set(key, {
-                ...row,
-                size: blob.size,
-                mime: blob.type,
-                chunks: known.chunks,
-              });
-            else media.push({ key, row, blob });
+  await transact(
+    [...cloudTables, ...binaryStores, 'syncLocal'],
+    'readonly',
+    (s) => {
+      for (const table of [...cloudTables, ...binaryStores]) {
+        const request = localKeys
+          ? s(table).openCursor('metadata')
+          : s(table).openCursor();
+        request.onsuccess = () => {
+          const c = request.result;
+          if (!c) return;
+          const key = recordKey(table, c.key),
+            r = c.value;
+          if (table === 'files') present.add(c.key);
+          if (cloudTables.includes(table)) rows.set(key, r);
+          else {
+            const known = index.base[key];
+            const permitted =
+              table === 'files'
+                ? options.pdf && /^(pdf|image):/.test(c.key)
+                : options.audio || r.favorite;
+            if (known) rows.set(key, known);
+            if (permitted && r.blob) {
+              const { blob, lastPlayed, chunks, ...row } = r;
+              row.id = c.key;
+              const reusable =
+                known?.name === row.name && known?.size === blob.size;
+              if (reusable)
+                rows.set(key, {
+                  ...row,
+                  size: blob.size,
+                  mime: blob.type,
+                  chunks: known.chunks,
+                });
+              else media.push({ key, row, blob });
+            }
           }
+          c.continue();
+        };
+      }
+      const markers = s('syncLocal').getAllKeys();
+      markers.onsuccess = () => {
+        for (const marker of markers.result) {
+          if (!marker.startsWith(removedFilePrefix)) continue;
+          const id = marker.slice(removedFilePrefix.length);
+          const key = recordKey('files', id);
+          if (!present.has(id) && index.base[key]) rows.set(key, null);
+          removed.push({ marker, id });
         }
-        c.continue();
       };
-    }
-  });
-  return { rows, media };
+    },
+  );
+  return { rows, media, removed };
 }
 async function uploadAssets(store, session, local, signal, available) {
   const size = 4 * 1024 * 1024;
@@ -333,8 +364,11 @@ async function syncRecords(store, session, options, signal, decisions) {
           return;
         }
         for (const { table, id, value } of result.writes) {
-          if (value === null) s(table).delete(id);
-          else if (table === 'files') {
+          if (value === null) {
+            s(table).delete(id);
+            if (table === 'files' && id.startsWith('pdf:'))
+              s('syncLocal').delete(pdfKey(id));
+          } else if (table === 'files') {
             const req = s(table).get(id);
             req.onsuccess = () => {
               if (!req.result?.blob)
@@ -359,6 +393,10 @@ async function syncRecords(store, session, options, signal, decisions) {
           } else s(table).put(value);
           if (table === 'profile' && value)
             s('meta').put({ id: 'seed', version: 1 });
+        }
+        for (const { marker, id } of local.removed) {
+          if (!result.issues.some((i) => i.table === 'files' && i.id === id))
+            s('syncLocal').delete(marker);
         }
         for (const { key } of local.media)
           s('syncLocal').delete('stage:' + session.id + ':' + key);
