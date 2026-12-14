@@ -759,3 +759,16 @@ body.initializing nav {
 #pairReceiver[hidden] {
   display: none;
 }
+
+#omniLab .actions button {
+  flex: 1 1 auto;
+}
+#labStatus {
+  color: var(--accent);
+  font-weight: 600;
+}
+#labResult {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  font-variant-numeric: tabular-nums;
+}

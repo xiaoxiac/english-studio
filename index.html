@@ -622,6 +622,38 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             ><button id="clearDevice">清除本机密钥</button>
           </div>
         </section>
+        <section class="panel" id="omniLab">
+          <h2>录音上传验证</h2>
+          <p>
+            临时测试 ·
+            只用内置合成语音，不读取课堂录音。沿用本机密钥。识别用量计入预算，测试详情仅在本页显示。
+          </p>
+          <button id="labProbe">检测百炼连接（不发送密钥）</button>
+          <label
+            >验证路径<select id="labPath">
+              <option value="ali">百炼临时存储（推荐）</option>
+              <option value="drive">OneDrive 临时链接</option>
+            </select></label
+          >
+          <label
+            >测试样本<select id="labClip">
+              <option value="short">21 秒 · 先验证格式</option>
+              <option value="long">25 分钟 · 验证长录音</option>
+            </select></label
+          >
+          <p id="labNote"></p>
+          <div class="actions">
+            <button id="labUpload">仅测试上传</button>
+            <button class="primary" id="labInfer">
+              上传并识别一次（可能计费）
+            </button>
+            <button id="labCancel" hidden>取消测试</button>
+          </div>
+          <p id="labStatus" role="status">
+            建议先检测连接，再用 21 秒样本验证识别。
+          </p>
+          <pre id="labResult" hidden></pre>
+        </section>
         <section class="panel" id="cloudPanel">
           <h2>OneDrive 加密同步</h2>
           <p>
@@ -738,5 +770,6 @@ What would you do if you found an injured bird? | I would ask an adult for help 
     <script src="security.js"></script>
     <script src="vault.js"></script>
     <script src="pairing.js"></script>
+    <script src="omni-lab.js"></script>
   </body>
 </html>

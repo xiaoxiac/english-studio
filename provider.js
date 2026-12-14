@@ -129,7 +129,7 @@ async function request(
   signal,
   sse = false,
   probe = false,
-  audioSize = 0,
+  { audioSize = 0, resolveOss = false } = {},
 ) {
   check(
     url === endpoint(true) || url === endpoint(),
@@ -150,6 +150,7 @@ async function request(
         Authorization: 'Bearer ' + key,
         'Content-Type': 'application/json',
         ...(sse ? { 'X-DashScope-SSE': 'enable' } : {}),
+        ...(resolveOss ? { 'X-DashScope-OssResourceResolve': 'enable' } : {}),
       },
       body,
     });
@@ -285,7 +286,7 @@ const provider = {
             signal,
             false,
             false,
-            audioInput?.input_audio.data.length,
+            { audioSize: audioInput?.input_audio.data.length },
           );
           if (audioInput && res.status === 413)
             throw Error('API HTTP 413，音频请求过大，请尝试短段上传');

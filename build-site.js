@@ -27,6 +27,7 @@ const assets = [
   'sync.js',
   'vault.js',
   'pairing.js',
+  'omni-lab.js',
   'icon.svg',
   'icon-180.png',
   'icon-192.png',
@@ -88,6 +89,19 @@ for (const name of assets) {
   if (suspect.test(body.toString()))
     throw Error('发布检查发现疑似敏感数据，已停止构建 ' + name);
   output.set(name, body);
+}
+// The only permitted audio fixtures are these exact, losslessly packed synthetic clips.
+for (const [name, expected] of Object.entries({
+  'omni-short.bin':
+    '9bca190b4b3d8a68d5e7917b1dbcece6efb46175f699521d263f25d55d9fe2d6',
+  'omni-long.bin':
+    '7b8fce3a07bf8ab06a49620344ed9f7f82a99d6b15a1f0bd8cf32e477d416093',
+})) {
+  if (!(await lstat(name)).isFile()) throw Error('请使用内置合成样本');
+  const bytes = await readFile(name);
+  if (createHash('sha256').update(bytes).digest('hex') !== expected)
+    throw Error('合成样本校验失败 ' + name);
+  output.set(name, bytes);
 }
 output.set('CNAME', 'study.xiaoxiac.top\n');
 await mkdir('build', { recursive: true });

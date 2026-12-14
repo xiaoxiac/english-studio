@@ -102,8 +102,13 @@ function graphStore(identity, account, signal) {
       throw error;
     }
   }
-  async function graph(path, data, method = data ? 'PUT' : 'GET') {
-    signal.throwIfAborted();
+  async function graph(
+    path,
+    data,
+    method = data ? 'PUT' : 'GET',
+    requestSignal = signal,
+  ) {
+    requestSignal.throwIfAborted();
     const url = httpsURL(
       typeof path === 'string' && path.startsWith('/')
         ? graphBase + path
@@ -120,12 +125,13 @@ function graphStore(identity, account, signal) {
       });
     let label = 'OneDrive 获取下载链接';
     if (method === 'PUT') label = 'OneDrive 上传文件';
-    else if (method === 'DELETE') label = 'OneDrive 清理配对文件';
+    else if (method === 'DELETE') label = 'OneDrive 清理临时文件';
     else if (url.pathname.endsWith('/children'))
       label = 'OneDrive 获取文件列表';
     else if (url.pathname.endsWith('/approot'))
       label = 'OneDrive 打开应用文件夹';
     return transfer(url, label, {
+      signal: requestSignal,
       method,
       redirect: 'error',
       headers: {
@@ -139,6 +145,32 @@ function graphStore(identity, account, signal) {
     if (!root)
       root = encodeURIComponent((await graph('/me/drive/special/approot')).id);
     return '/me/drive/items/' + root;
+  }
+  async function downloadLink(name) {
+    // Listings and uploads already give us the item ID. Lazy downloads
+    // may have only a name. Never cache the temporary URL.
+    const byId = (id) => '/me/drive/items/' + encodeURIComponent(id);
+    const id = itemIds.get(name);
+    const path = id
+      ? byId(id)
+      : (await folder()) + ':/' + encodeURIComponent(name);
+    const field = '@microsoft.graph.downloadUrl';
+    const metadata = await graph(path + '?select=id,' + field);
+    let link = httpsURL(metadata?.[field]);
+    if (!link) {
+      // Some responses contain just the ID. Retry once without projection.
+      const fallback = !id && filled(metadata?.id) ? byId(metadata.id) : path;
+      const full = await graph(fallback);
+      link = httpsURL(full?.[field]);
+    }
+    check(
+      link,
+      'OneDrive 未返回有效的文件下载链接。请保留云端文件，稍后重试。',
+    );
+    return link;
+  }
+  function checkProbeName(name) {
+    check(/^studio-probe-[a-f0-9-]{36}\.m4a$/.test(name), '无效的合成样本名称');
   }
   return {
     async list() {
@@ -156,26 +188,7 @@ function graphStore(identity, account, signal) {
       return names;
     },
     async read(name) {
-      // Listings and uploads already give us the item ID. Lazy downloads
-      // may have only a name. Never cache the temporary URL.
-      const byId = (id) => '/me/drive/items/' + encodeURIComponent(id);
-      const id = itemIds.get(name);
-      const path = id
-        ? byId(id)
-        : (await folder()) + ':/' + encodeURIComponent(name);
-      const field = '@microsoft.graph.downloadUrl';
-      const metadata = await graph(path + '?select=id,' + field);
-      let link = httpsURL(metadata?.[field]);
-      if (!link) {
-        // Some responses contain just the ID. Retry once without projection.
-        const fallback = !id && filled(metadata?.id) ? byId(metadata.id) : path;
-        const full = await graph(fallback);
-        link = httpsURL(full?.[field]);
-      }
-      check(
-        link,
-        'OneDrive 未返回有效的文件下载链接。请保留云端文件，稍后重试。',
-      );
+      const link = await downloadLink(name);
       // This short-lived URL is pre-authorized. Never forward a Graph token.
       return transfer(
         link,
@@ -183,6 +196,29 @@ function graphStore(identity, account, signal) {
           ? 'OneDrive 下载家庭密钥文件'
           : 'OneDrive 下载同步文件',
       );
+    },
+    async probeLink(name) {
+      checkProbeName(name);
+      check(itemIds.has(name), '无法核对本次测试文件');
+      return downloadLink(name);
+    },
+    async removeProbe(name) {
+      checkProbeName(name);
+      const id = itemIds.get(name);
+      check(id, '无法核对本次测试文件');
+      // A manual cancellation should still clean up this test's own file.
+      ensureUnlocked();
+      check(
+        account === cloud.account && identity === cloud.identity,
+        '账号已变更',
+      );
+      await graph(
+        '/me/drive/items/' + encodeURIComponent(id),
+        undefined,
+        'DELETE',
+        AbortSignal.timeout(12000),
+      );
+      itemIds.delete(name);
     },
     async removePair(name) {
       check(

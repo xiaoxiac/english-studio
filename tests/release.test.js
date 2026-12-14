@@ -72,6 +72,11 @@ test('Pages release allowlist, CSP, credential scanner and dependency integrity'
     assert.ok(!(failed.stdout + failed.stderr).includes(sample));
     writeFileSync(app, clean);
   }
+  const sample = join(work, 'omni-short.bin');
+  const original = readFileSync(sample);
+  appendFileSync(sample, 'tampered');
+  assert.match(build(work).stderr, /合成样本校验失败/);
+  writeFileSync(sample, original);
   appendFileSync(join(work, 'vendor', 'fflate.js'), '\n// altered');
   assert.match(build(work).stderr, /依赖校验失败/);
 });
