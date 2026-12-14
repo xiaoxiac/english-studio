@@ -1295,7 +1295,16 @@ async function renderUsage() {
             ' · ' +
             e.model +
             ' · ' +
-            (e.success ? '成功' : '失败') +
+            (e.task === '教材解析'
+              ? (e.pageSaved
+                  ? '教材已保存'
+                  : e.success
+                    ? '已收到响应，未确认保存'
+                    : '请求或读取失败') +
+                (e.httpStatus ? ' · HTTP ' + e.httpStatus : '')
+              : e.success
+                ? '成功'
+                : '失败') +
             ' · ' +
             (e.cost == null ? '费用未知' : '约 ¥' + e.cost.toFixed(4)),
         ),

@@ -63,6 +63,66 @@ document.addEventListener('visibilitychange', () => {
   if (localKeys) taskState();
 });
 const pdfKey = (id) => 'pdf-job:' + id;
+// Keep only local, predefined descriptions. API responses may contain student data.
+function pdfFailure(error) {
+  const message = String(error?.message || '');
+  if (error?.name === 'AbortError') return '已取消，已发出的请求可能计费';
+  if (error?.name === 'QuotaExceededError')
+    return '本机存储不足，请先备份并释放设备空间';
+  if (message === '教材结果未能写入本机')
+    return '已收到解析结果，但本机保存失败，请检查解锁状态和存储空间';
+  if (/本机百炼密钥|未配置密钥|本机密钥/.test(message))
+    return '请在设置中检查本机百炼密钥';
+  if (/已锁定/.test(message)) return '本机已锁定，请重新解锁';
+  if (/预算/.test(message)) return '请检查本月教材和合计预算';
+  if (/有 API 请求/.test(message)) return '请等其他 API 任务结束后再试';
+  const http = message.match(/^API HTTP (\d{3})\b/);
+  if (http) {
+    const advice = {
+      400: '请核对模型是否支持图片、JSON 模式及当前参数',
+      401: '请核对本机 API Key 和业务空间地域',
+      403: '请核对业务空间的模型权限、停服状态及账单',
+      404: '请核对教材视觉模型名称和服务地址',
+      413: '页面图片过大，请降低 PDF 分辨率',
+      429: '请检查限流和额度，稍后再试',
+    };
+    return (
+      'HTTP ' +
+      http[1] +
+      '，' +
+      (advice[http[1]] || '请检查百炼服务状态及业务空间配置')
+    );
+  }
+  if (/未取得 HTTP 响应|设备当前离线|Load failed|Failed to fetch/.test(message))
+    return '未收到百炼响应，请检查网络、VPN 和跨域限制，计费状态未知';
+  if (/连接中断|响应中断/.test(message))
+    return '读取百炼结果时连接中断，可能已计费';
+  if (/模型输出达到上限/.test(message))
+    return '输出被截断，请核对设置中的 max_tokens';
+  if (/未识别到可用教材内容/.test(message))
+    return '模型没有提取到教材内容，请查看原页，封面或目录可跳过';
+  if (/模型输出校验失败|JSON 无法解析|响应格式/.test(message))
+    return '已收到响应，但教材 JSON 不完整或格式不符，可能已计费';
+  return '解析未完成，请在设置中查看当日 API 用量，重试可能再次计费';
+}
+function pdfFailures(j) {
+  const pages = j.active ? [...j.failed, j.active] : j.failed;
+  return pages
+    .slice(0, 5)
+    .map(
+      (n) =>
+        'PDF 第 ' +
+        n +
+        ' 页（教材第 ' +
+        (j.printed + n - j.start) +
+        ' 页） · ' +
+        (j.issues?.[n] ||
+          (j.active === n
+            ? '上次任务中断，请先核对用量'
+            : '旧任务未记录原因，请核对当日 API 用量')),
+    )
+    .join('\n');
+}
 function pageSummary(j) {
   return (
     j.model +
@@ -76,7 +136,7 @@ function pageSummary(j) {
     j.todo.length +
     '，失败或中断 ' +
     (j.failed.length + (j.active ? 1 : 0)) +
-    (j.reason ? ' · ' + j.reason : '')
+    (j.reason && !j.reason.includes('页未确认') ? ' · ' + j.reason : '')
   );
 }
 async function pdfStatus() {
@@ -85,6 +145,7 @@ async function pdfStatus() {
   const j = id ? await get('syncLocal', pdfKey(id)) : null;
   if (id !== $('pdfChoice').value || pdfRunning) return;
   $('pdfStatus').textContent = j ? pageSummary(j) : '';
+  $('pdfIssues').textContent = j ? pdfFailures(j) : '';
   $('resumePdf').hidden = !j?.todo.length;
   $('retryPdf').hidden = !(j?.failed.length || j?.active);
 }
@@ -233,6 +294,8 @@ async function planPdf(pdfId, mode) {
   j.skipped += queue.length - work.length;
   if (retry) j.failed = work;
   else j.todo = work;
+  j.issues ??= {};
+  if (!work.length) j.reason = '';
   if (!work.length) {
     await put('syncLocal', j);
     notify('无需重新解析，已有页面已跳过');
@@ -330,6 +393,7 @@ async function pdfJob(mode, signal) {
         const plan = await planPdf(pdfId, mode);
         if (!plan) return;
         j = plan.j;
+        $('pdfIssues').textContent = '';
         $('pausePdf').hidden = false;
         for (const n of plan.work) {
           if (pdfPause) {
@@ -375,11 +439,12 @@ async function pdfJob(mode, signal) {
             await put('syncLocal', j);
             try {
               await extractPage(j, n, j.printed + n - j.start, source, signal);
+              delete j.issues[n];
               j.done++;
             } catch (e) {
               j.failed.push(n);
-              j.reason = '第 ' + n + ' 页未确认，请核对后重试';
-              throw e;
+              j.issues[n] = pdfFailure(e);
+              throw Error('PDF 第 ' + n + ' 页 · ' + j.issues[n]);
             } finally {
               j.active = null;
             }
@@ -395,6 +460,7 @@ async function pdfJob(mode, signal) {
           if (j) {
             await put('syncLocal', j);
             await refresh();
+            await renderUsage();
           }
           await pdfStatus();
         }

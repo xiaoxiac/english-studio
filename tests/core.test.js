@@ -404,3 +404,25 @@ test('whole-book retrieval and growth summaries stay bounded and respect due dat
   assert.equal(ctx.summaries[0].content, 'growth');
   assert.equal(ctx.student.review.length, 1);
 });
+
+test('textbook extraction accepts table rows, lists, numbers and omitted fields without accepting empty output', () => {
+  const row = env.normalizeTextbookPage({
+    unit: 2,
+    lesson: null,
+    text: [{ Listening: 'Names', Speaking: 'Greetings' }, 'Example'],
+    vocabulary: ['word', 'phrase'],
+  });
+  assert.equal(row.unit, '2');
+  assert.equal(row.grammar, '');
+  assert.equal(row.lesson, '');
+  assert.equal(row.vocabulary, 'word\nphrase');
+  assert.equal(row.text, 'Listening · Names\nSpeaking · Greetings\nExample');
+  for (const v of [
+    {},
+    { name: 'Chapter' },
+    { goals: [] },
+    { text: { error: 'no' } },
+    { vocabulary: true },
+  ])
+    assert.throws(() => env.normalizeTextbookPage(v));
+});

@@ -215,6 +215,7 @@ function checkOutputLength(choice) {
   );
 }
 async function readChatBody(response, entry) {
+  if (entry.task === '教材解析') entry.httpStatus = response.status;
   entry.requestId = response.headers.get('x-request-id');
   if (!response.ok)
     throw Error(

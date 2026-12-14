@@ -353,6 +353,48 @@ function parseImport(raw) {
   };
 }
 // A page number locates a lesson. It never proves mastery or supplies page content.
+// OCR often returns a number for Unit or lists for the vocabulary. Preserve
+// those values as editable text without turning arbitrary JSON into a lesson.
+function normalizeTextbookPage(value) {
+  const fields = [
+    'name',
+    'unit',
+    'lesson',
+    'text',
+    'vocabulary',
+    'grammar',
+    'patterns',
+    'goals',
+  ];
+  function line(item, field, depth = 0) {
+    const invalid = '教材字段格式错误 ' + field;
+    check(depth <= 4, invalid);
+    if (item == null) return '';
+    if (typeof item === 'string') return item.trim();
+    if (Number.isFinite(item)) return String(item);
+    if (Array.isArray(item))
+      return item
+        .map((v) => line(v, field, depth + 1))
+        .filter(Boolean)
+        .join('\n');
+    check(typeof item === 'object' && !('error' in item), invalid);
+    return Object.entries(item)
+      .map(([k, v]) => {
+        const text = line(v, field, depth + 1);
+        return text ? k + ' · ' + text : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  const row = Object.fromEntries(fields.map((k) => [k, line(value[k], k)]));
+  check(
+    [row.text, row.vocabulary, row.grammar, row.patterns, row.goals].some(
+      filled,
+    ),
+    '未识别到可用教材内容',
+  );
+  return row;
+}
 function printedPage(value) {
   const match = /^(?:第\s*|p(?:age)?\.?\s*)?([1-9]\d{0,3})\s*页?$/i.exec(
     String(value ?? '').trim(),

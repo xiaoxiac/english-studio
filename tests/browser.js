@@ -225,13 +225,10 @@ try {
       pdfCalls++;
       value = {
         name: 'Test page',
-        unit: '1',
-        lesson: '',
-        text: 'Sample',
-        grammar: '',
-        vocabulary: 'Sample',
-        patterns: '',
-        goals: '',
+        unit: 1,
+        lesson: null,
+        text: [{ Listening: 'Sample', Speaking: 'Talk' }],
+        vocabulary: ['Sample', 'Words'],
       };
     } else if (
       content.includes('综合') ||
@@ -599,6 +596,26 @@ try {
   await ui('parsePage').click();
   await wait(() => tasks.size === 0);
   assert.equal(pdfCalls, 1);
+  const pageCheck = await run(async () => {
+    const row = state.books.find((b) => b.courseId);
+    const cost = (await allRecords('usage')).find((r) => r.task === '教材解析');
+    return [
+      row.text,
+      row.verificationStatus,
+      row.vocabulary,
+      cost.httpStatus,
+      cost.pageSaved,
+      $('usageList').textContent.includes('教材已保存'),
+    ];
+  });
+  assert.deepEqual(pageCheck, [
+    'Listening · Sample\nSpeaking · Talk',
+    'pending',
+    'Sample\nWords',
+    200,
+    true,
+    true,
+  ]);
   console.log('PASS mock recording cache, local PDF.js and mock vision cache');
   const result = await run(async () => {
     const light = await makeBackup(false),

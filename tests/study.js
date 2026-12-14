@@ -133,7 +133,8 @@ try {
       window.calls = 0;
       provider.chat = async ({ validate }) => {
         window.calls++;
-        if (window.calls === 1 && window.failOnce) throw Error('mock network');
+        if (window.calls === 1 && window.failOnce)
+          throw Error('API HTTP 403，private_marker');
         if (window.pauseOnce) {
           $('pausePdf').click();
           window.pauseOnce = false;
@@ -194,12 +195,33 @@ try {
   });
   await page.click('#resumePdf');
   await wait(() => !tasks.size && !$('retryPdf').hidden);
+  assert.match(
+    await page.innerText('#pdfIssues'),
+    /PDF 第 3 页.*教材第 2 页.*403/,
+  );
+  assert.doesNotMatch(await page.innerText('#pdfIssues'), /private_marker/);
+  await page.evaluate(() => pdfStatus());
+  assert.match(await page.innerText('#pdfIssues'), /403/);
   await page.click('#resumePdf');
   await wait(() => !tasks.size && $('resumePdf').hidden);
   assert.equal(await page.evaluate(() => window.calls), 2);
+  assert.match(await page.innerText('#pdfIssues'), /403/);
   await page.click('#retryPdf');
   await wait(() => !tasks.size && $('retryPdf').hidden);
   assert.equal(await page.evaluate(() => window.calls), 3);
+  assert.equal(await page.textContent('#pdfIssues'), '');
+  const diagnostic = await page.evaluate(() =>
+    [
+      '模型输出校验失败 · 测试',
+      '百炼请求未取得 HTTP 响应',
+      'API HTTP 429，测试',
+      'unknown private_marker',
+    ].map((m) => pdfFailure(Error(m))),
+  );
+  assert.match(diagnostic[0], /JSON/);
+  assert.match(diagnostic[1], /网络/);
+  assert.match(diagnostic[2], /限流/);
+  assert.doesNotMatch(diagnostic[3], /private_marker/);
   assert.deepEqual(
     await page.evaluate(() =>
       state.books

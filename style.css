@@ -912,3 +912,14 @@ body.initializing nav {
 .reviewRow > select {
   width: 100%;
 }
+
+#pdfIssues:empty {
+  display: none;
+}
+#pdfIssues:not(:empty) {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  border-left: 3px solid #cb842b;
+  padding: 8px 12px;
+  background: #cb842b12;
+}
