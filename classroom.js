@@ -38,7 +38,7 @@ function setupClassroom() {
     unit: 'Unit',
     lesson: 'Lesson',
     page: '教材页码',
-    date: ['学习日期', 'date', today()],
+    date: ['实际学习日期（未学可留空）', 'date'],
     text: ['原文或对话', 'area'],
     vocabulary: '词汇',
     grammar: '语法',
@@ -187,7 +187,6 @@ function audioModels() {
 function clearMaterial() {
   materialId = null;
   fill('material', {
-    date: today(),
     verificationStatus: 'parent_confirmed',
     source: '家长录入',
   });
@@ -330,7 +329,7 @@ function reviewProgress(event, reason = '') {
       '': '请选择教材',
       ...Object.fromEntries(
         state.books
-          .filter((b) => !b.courseId)
+          .filter((b) => !b.courseId && !b.archived)
           .map((b) => [
             b.id,
             [b.name, b.edition, b.level].filter(Boolean).join(' '),
@@ -438,6 +437,75 @@ async function selectBook() {
   $('extracted').textContent = '';
 }
 on('bookId', selectBook, 'change');
+async function selectManagedBook(id) {
+  await refresh();
+  $('bookId').value = id;
+  await selectBook();
+}
+function checkBookManagement() {
+  check(!pdfRunning && !cloud.controller, '请先暂停教材解析并等待同步完成');
+  check(!cloud.bookDirty, '请先保存教材编辑');
+}
+on('addShanghaiBook', async () => {
+  checkBookManagement();
+  const id = 'shanghai-primary-english-grade-4';
+  await changeRecord('textbooks', id, (old) =>
+    old
+      ? old.archived
+        ? versioned(old, { ...old, archived: false })
+        : null
+      : {
+          id,
+          name: '上海小学四年级英语',
+          source: 'parent',
+          verificationStatus: 'parent_confirmed',
+          updatedAt: now(),
+        },
+  );
+  await selectManagedBook(id);
+  $('bookMetadata').open = true;
+  notify('已选中上海小学四年级英语，可补填版本及上下册');
+});
+on('archiveBook', async () => {
+  checkBookManagement();
+  const id = course(),
+    book = state.books.find((b) => b.id === id);
+  const count = state.books.filter((b) => b.courseId === id).length;
+  if (
+    !confirm(
+      '将「' +
+        book.name +
+        '」移出教材列表和每日训练取材？保留 ' +
+        count +
+        ' 条知识点、PDF 和历史记录，可恢复。',
+    )
+  )
+    return;
+  await changeRecord('textbooks', id, (current) => {
+    check(
+      current && !current.courseId && !current.archived,
+      '教材已变更，请刷新一遍',
+    );
+    return versioned(current, { ...current, archived: true });
+  });
+  await refresh();
+  if ($('bookId').options.length > 1) $('bookId').selectedIndex = 1;
+  await selectBook();
+  await jobListUI();
+  notify('已移出教材列表');
+});
+on('restoreBook', async () => {
+  checkBookManagement();
+  const id = $('archivedBook').value;
+  check(id, '请选择要恢复的教材');
+  await changeRecord('textbooks', id, (current) => {
+    check(current?.archived && !current.courseId, '教材已变更');
+    return versioned(current, { ...current, archived: false });
+  });
+  await selectManagedBook(id);
+  await jobListUI();
+  notify('已恢复到教材列表');
+});
 on('saveBook', async () => {
   const id = $('bookId').value || uid(),
     book = values('bookForm');

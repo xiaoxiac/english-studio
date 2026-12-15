@@ -52,6 +52,12 @@ function trainingContext(state, config, index = 0, batchId) {
   const plan = trainingPlan(config.date, config.days);
   const dayIndex = Math.floor(index / config.articles);
   const ctx = buildContext(state, { ...config, date: plan[dayIndex].date });
+  ctx.studyTargets = trainingStudyTargets(
+    state,
+    config,
+    plan[dayIndex].date,
+    Math.random,
+  );
   if (plan.length * config.articles === 1) return ctx;
   const earlier = batchId
     ? state.lessons
@@ -584,6 +590,86 @@ function uniqueFeedback(rows, limit) {
 const recentFirst = (a, b) =>
   (b.eventDate || b.date || '').localeCompare(a.eventDate || a.date || '') ||
   String(b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt);
+function trainingStudyTargets(state, config, date, random) {
+  const cutoff = date > today() ? today() : date;
+  const since = shift(cutoff, -6);
+  const courses = new Map(
+    (state.books || [])
+      .filter((b) => !b.courseId && !b.archived)
+      .map((b) => [b.id, b]),
+  );
+  const reviewed = new Set(
+    (state.profile?.review || [])
+      .filter(
+        (w) =>
+          w.status !== 'mastered' && (!w.nextReview || w.nextReview <= cutoff),
+      )
+      .map((w) => w.word.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const learned = (state.books || []).filter(
+    (b) =>
+      courses.has(b.courseId) &&
+      b.verificationStatus === 'parent_confirmed' &&
+      b.studyStatus !== 'unlearned' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') &&
+      b.date <= cutoff &&
+      (filled(b.vocabulary) || filled(b.grammar) || filled(b.patterns)),
+  );
+  const extract = (b) => ({
+    id: b.id,
+    courseId: b.courseId,
+    book: courses.get(b.courseId).name,
+    date: b.date,
+    page: b.page,
+    vocabulary: b.vocabulary?.slice(0, 420),
+    grammar: b.grammar?.slice(0, 420),
+    patterns: b.patterns?.slice(0, 250),
+  });
+  const recent = learned
+    .filter((b) => b.date >= since)
+    .sort((a, b) => b.date.localeCompare(a.date) || recentFirst(a, b));
+  const old = learned.filter((b) => b.date < since);
+  const weak =
+    config.review === false
+      ? []
+      : learned
+          .filter(
+            (b) =>
+              b.studyStatus === 'review' ||
+              terms(b.vocabulary || '').some((word) =>
+                reviewed.has(word.toLowerCase()),
+              ),
+          )
+          .slice(0, 6);
+  const weakIds = new Set(weak.map((b) => b.id));
+  const pool = old.filter(
+    (b) => !weakIds.has(b.id) && b.studyStatus !== 'review',
+  );
+  const review = [];
+  while (pool.length && review.length < 4)
+    review.push(pool.splice(Math.floor(random() * pool.length), 1)[0]);
+  const recentByBook = new Map();
+  for (const row of recent) {
+    if (!recentByBook.has(row.courseId)) recentByBook.set(row.courseId, []);
+    recentByBook.get(row.courseId).push(row);
+  }
+  const group = [...recentByBook.entries()].sort(
+    ([a], [b]) => Number(b === config.courseId) - Number(a === config.courseId),
+  );
+  const balanced = [];
+  for (let round = 0; round < 3; round++) {
+    for (const [, rows] of group)
+      if (rows[round] && balanced.length < 18) balanced.push(rows[round]);
+  }
+  return {
+    from: since,
+    through: cutoff,
+    recent: balanced.map(extract),
+    review: review.map(extract),
+    weak: weak.map(extract),
+  };
+}
 function buildContext(
   { profile = {}, books = [], events = [], lessons = [] },
   config,
@@ -654,7 +740,10 @@ function buildContext(
     );
   student.review = config.review === false ? [] : review.slice(0, 24);
   const courses = books.filter(
-    (b) => !b.courseId && (!courseId ? !b.supplement : b.id === courseId),
+    (b) =>
+      !b.courseId &&
+      !b.archived &&
+      (!courseId ? !b.supplement : b.id === courseId),
   );
   const targets = [
     ...terms(config.focus || ''),
@@ -822,6 +911,9 @@ function promptFor(ctx) {
     (c.review
       ? '优先轮换最久未练的薄弱词，在新语境区分认读、理解、听辨、发音和主动使用。'
       : '本次不专门复习历史薄弱点。') +
+    (ctx.studyTargets
+      ? '\n优先使用 studyTargets.recent 中各教材最近七天实际学过的词汇、语法及句型，同一天兼顾不同教材，显式选择的重点教材优先。targetVocabulary 与 targetGrammar 填本篇实际用到的条目。studyTargets.review 是本次抽样的更早已学内容，自然融入少量。studyTargets.weak 和 student.review 中的薄弱点可安排同难度新语境与少量拓展。保留来源 ID。近期证据不足时根据已知资料出题，禁止把仅解析、仅预习、仅生成过的内容描述为已学。'
+      : '') +
     (c.pronunciation ? '加入 3–5 分钟听辨、模仿、跟读练习。' : '') +
     (ctx.series
       ? '\n这是连续训练的第 ' +

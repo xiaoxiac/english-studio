@@ -388,6 +388,36 @@ try {
     ]),
     ['Test student', 'What? | School.', 3, true, true],
   );
+  await other.click('nav [data-view="books"]');
+  await other.locator('#bookManagement summary').click();
+  const existing = await other.inputValue('#bookId');
+  await other.click('#archiveBook');
+  await other.waitForFunction((id) => $('archivedBook').value === id, existing);
+  assert.equal(
+    await other
+      .locator('#bookId option')
+      .evaluateAll((opts, id) => opts.some((o) => o.value === id), existing),
+    false,
+  );
+  await other.click('#restoreBook');
+  await other.waitForFunction((id) => $('bookId').value === id, existing);
+  await other.click('#addShanghaiBook');
+  await other.waitForFunction(
+    () => $('bookForm-name').value === '上海小学四年级英语',
+  );
+  await other.click('#addShanghaiBook');
+  await other.waitForFunction(
+    () => $('bookId').value === 'shanghai-primary-english-grade-4',
+  );
+  assert.equal(
+    await other.evaluate(
+      () =>
+        state.books.filter((b) => b.id === 'shanghai-primary-english-grade-4')
+          .length,
+    ),
+    1,
+  );
+
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

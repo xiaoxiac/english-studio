@@ -474,6 +474,18 @@ What would you do if you found an injured bird? | I would ask an adult for help 
         <section class="panel">
           <label>当前教材<select id="bookId"></select></label>
           <div id="bookForm"></div>
+          <details id="bookManagement">
+            <summary>管理教材</summary>
+            <div class="actions">
+              <button id="addShanghaiBook">添加上海小学四年级英语</button>
+              <button id="archiveBook">移出当前教材列表</button>
+            </div>
+            <p class="muted">移出后保留课堂历史和已解析内容，可从下方恢复。</p>
+            <div id="archivedBooks" hidden>
+              <label>已移出教材<select id="archivedBook"></select></label>
+              <button id="restoreBook">恢复到教材列表</button>
+            </div>
+          </details>
           <p id="progressSource" class="muted"></p>
           <details id="bookHistory" hidden>
             <summary>查看以往进度</summary>
@@ -581,6 +593,9 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <div id="bookList"></div>
           <dialog id="materialEditor" aria-labelledby="editorHeading">
             <h2 id="editorHeading">编辑知识点</h2>
+            <p class="muted">
+              核实词汇和语法后，填写实际学习日期。已学条目才会进入跨教材复习。
+            </p>
             <div id="material"></div>
             <p role="alert" id="materialError"></p>
             <div class="actions">

@@ -314,7 +314,7 @@ async function jobListUI() {
   for (const key of keys.filter((k) => k.startsWith('pdf-job:'))) {
     const j = await get('syncLocal', key);
     if (!j || !(j.todo.length || j.failed.length || j.active)) continue;
-    const book = state.books.find((b) => b.id === j.courseId);
+    const book = state.books.find((b) => b.id === j.courseId && !b.archived);
     if (!book) continue;
     list.push(
       action(book.name + ' · ' + pageSummary(j), async () => {

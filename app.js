@@ -168,13 +168,25 @@ async function refresh() {
   };
   const courses = Object.fromEntries(
     books
-      .filter((b) => !b.courseId)
+      .filter((b) => !b.courseId && !b.archived)
       .map((b) => [
         b.id,
         [b.name, b.edition, b.level].filter(Boolean).join(' '),
       ]),
   );
-  options($('dailyForm-courseId'), { '': '近期主教材', ...courses });
+  const archived = books.filter((b) => !b.courseId && b.archived);
+  options(
+    $('archivedBook'),
+    Object.fromEntries(
+      archived.map((b) => [
+        b.id,
+        [b.name, b.edition, b.level].filter(Boolean).join(' '),
+      ]),
+    ),
+  );
+  $('archivedBooks').hidden = !archived.length;
+  $('archiveBook').disabled = !Object.keys(courses).length;
+  options($('dailyForm-courseId'), { '': '各教材近期学习内容', ...courses });
   options($('bookId'), { '': '＋ 添加教材', ...courses });
   options($('transferTarget'), { '': '请选择目标教材', ...courses });
   options($('classForm-courseId'), { '': '未指定', ...courses });
@@ -941,7 +953,13 @@ function previewContext() {
     ctx.classes.length +
     ' 节课堂 · ' +
     ctx.feedback.length +
-    ' 条反馈 · ' +
+    ' 条反馈 · 各教材近 7 天 ' +
+    (ctx.studyTargets?.recent.length || 0) +
+    ' 条，旧知 ' +
+    (ctx.studyTargets?.review.length || 0) +
+    ' 条，教材薄弱条目 ' +
+    (ctx.studyTargets?.weak.length || 0) +
+    ' 条 · ' +
     ctx.summaries.length +
     ' 份总结 · 教材页 ' +
     (ctx.material
@@ -1086,6 +1104,12 @@ on('generateDaily', () =>
             'temporary',
             'previous',
           ].map((k) => [k, ctx[k].map((r) => r.id)]),
+        ),
+        studyTargetIds: Object.fromEntries(
+          ['recent', 'review', 'weak'].map((key) => [
+            key,
+            ctx.studyTargets[key].map((row) => row.id),
+          ]),
         ),
         profileUpdated: state.profile.updatedAt,
       });

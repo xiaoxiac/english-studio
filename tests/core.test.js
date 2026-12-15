@@ -447,3 +447,48 @@ test('daily replies accept only unambiguous wrappers and retain content checks',
   ])
     assert.throws(() => env.dailyLessonObject(value, cfg.date));
 });
+
+test('weekly training takes verified dated pages across books, samples older knowledge and separates weak items', () => {
+  const material = (courseId, id, date, fields = {}) => ({
+    courseId,
+    id,
+    date,
+    vocabulary: id,
+    grammar: 'A pattern',
+    verificationStatus: 'parent_confirmed',
+    ...fields,
+  });
+  const fixture = {
+    books: [
+      { id: 'od', name: 'Oxford Discover' },
+      { id: 'school', name: 'School', supplement: true },
+      { id: 'old', name: 'Archive', archived: true },
+      material('od', 'focus', '2026-01-08'),
+      material('school', 'boundary', '2026-01-04'),
+      material('old', 'archived', '2026-01-09'),
+      material('od', 'weak', '2026-01-02', { studyStatus: 'review' }),
+      material('od', 'older', '2026-01-03'),
+      material('school', 'later', '2026-01-11'),
+      material('od', 'not checked', '2026-01-09', {
+        verificationStatus: 'pending',
+      }),
+      material('od', 'not studied', '2026-01-09', { studyStatus: 'unlearned' }),
+      material('school', 'undated', ''),
+    ],
+  };
+  const collect = (x) => Array.from(x, (item) => item.id);
+  const result = env.trainingStudyTargets(
+    fixture,
+    { courseId: 'od' },
+    cfg.date,
+    () => 0,
+  );
+  assert.deepEqual(collect(result.recent), ['focus', 'boundary']);
+  assert.deepEqual(collect(result.review), ['older']);
+  assert.deepEqual(collect(result.weak), ['weak']);
+  assert.equal(
+    env.trainingStudyTargets(fixture, { review: false }, cfg.date, () => 0).weak
+      .length,
+    0,
+  );
+});
