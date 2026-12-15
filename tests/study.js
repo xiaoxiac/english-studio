@@ -471,6 +471,95 @@ try {
     ]),
     [200, 'pending'],
   );
+  const bulkDedupe = await other.evaluate(async () => {
+    const courseId = $('bookId').value;
+    const partial = 'pdf:' + courseId + ':partial',
+      complete = 'pdf:' + courseId + ':complete';
+    await transact(['files', 'textbooks'], 'readwrite', (s) => {
+      for (const [pdfId, name] of [
+        [partial, 'Sample PDF'],
+        [complete, 'Complete PDF'],
+      ]) {
+        s('files').put({
+          id: pdfId,
+          name,
+          courseId,
+          blob: new Blob(['fictional pdf']),
+        });
+        for (let n = 1; n <= 44; n++) {
+          const row = {
+            id: pdfId + ':' + n,
+            courseId,
+            pdfId,
+            pdfPage: n,
+            page: String(n),
+            name: 'Lesson ' + n,
+            text:
+              n === 44
+                ? name + ' has different text on the final page.'
+                : 'Same fictional textbook page original text ' + n,
+            verificationStatus:
+              pdfId === partial ? 'parent_confirmed' : 'pending',
+            ...(pdfId === partial && n === 1
+              ? {
+                  history: [{ text: 'Manual edit history' }],
+                  date: '2026-12-10',
+                }
+              : {}),
+          };
+          s('textbooks').put(row);
+        }
+      }
+    });
+    await refresh();
+    await selectBook();
+    return { partial, complete };
+  });
+  await other.click('#dedupePages');
+  assert.equal(
+    await other.locator('#dedupeGroups input[type=checkbox]:checked').count(),
+    43,
+  );
+  assert.equal(await other.locator('#dedupeGroups section').count(), 44);
+  await other.click('#applyDedupe');
+  await other.waitForFunction(() =>
+    $('toast').textContent.includes('移除了 43 条'),
+  );
+  assert.deepEqual(
+    await other.evaluate(async ({ partial, complete }) => {
+      const keeper = await get('textbooks', partial + ':1');
+      const duplicate = await get('textbooks', complete + ':1');
+      return [
+        keeper.verificationStatus,
+        keeper.date,
+        keeper.history.length,
+        keeper.mergedPdfPageIds.includes(complete + ':1'),
+        !!duplicate,
+        !!(await get('files', partial))?.blob,
+        !!(await get('files', complete))?.blob,
+        !!(await get('textbooks', complete + ':44')),
+      ];
+    }, bulkDedupe),
+    ['parent_confirmed', '2026-12-10', 2, true, false, true, true, true],
+  );
+  // Use the normal PDF planner to ensure the removed duplicate will not be
+  // processed again when the full book is resumed.
+  const plan = await other.evaluate(async (complete) => {
+    $('pdfChoice').value = complete;
+    $('pdfMode').value = 'selection';
+    $('pages-start').value = '1';
+    $('pages-printed').value = '1';
+    $('pages-count').value = '2';
+    const realPdfDocument = pdfDocument;
+    pdfDocument = async () => ({ numPages: 44 });
+    try {
+      const result = await planPdf(complete, 'new');
+      return [!!result, (await get('syncLocal', pdfKey(complete))).skipped];
+    } finally {
+      pdfDocument = realPdfDocument;
+    }
+  }, bulkDedupe.complete);
+  assert.deepEqual(plan, [false, 2]);
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

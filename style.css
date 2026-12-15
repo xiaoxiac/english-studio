@@ -1113,3 +1113,27 @@ header {
 html {
   scroll-padding-top: var(--header-height, 100px);
 }
+
+#dedupeDialog {
+  width: min(680px, 94vw);
+  max-height: 85dvh;
+  padding: 16px;
+}
+.dedupeGroup {
+  padding-block: 8px;
+  border-top: 1px solid var(--line);
+}
+.dedupeGroup pre {
+  white-space: pre-wrap;
+  max-height: 10em;
+  overflow: auto;
+}
+#dedupeDialog .actions {
+  position: sticky;
+  bottom: -16px;
+  padding-block: 8px;
+  background: var(--panel);
+}
+#materialsPanel .materialHeading {
+  flex-wrap: wrap;
+}

@@ -588,10 +588,25 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           </div>
           <div class="materialHeading">
             <button id="verifyFilteredPages" hidden>批量核实</button>
+            <button id="dedupePages">教材页去重</button>
             <small class="muted" id="materialCount"></small
             ><button id="verifyPages" hidden>确认勾选的知识点</button>
           </div>
           <div id="bookList"></div>
+          <dialog id="dedupeDialog" aria-labelledby="dedupeHeading">
+            <h2 id="dedupeHeading">教材页去重</h2>
+            <p id="dedupeSummary"></p>
+            <p class="muted">
+              只比较本教材中来自不同
+              PDF、印刷页码相同的条目。提取文字或解析原文一致的组默认选中；其余可展开对比后勾选。
+            </p>
+            <button id="selectDedupeGroups">选中全部同页组</button>
+            <div id="dedupeGroups"></div>
+            <div class="actions">
+              <button id="closeDedupe">取消</button>
+              <button id="applyDedupe" class="primary">确认去重</button>
+            </div>
+          </dialog>
           <dialog id="materialEditor" aria-labelledby="editorHeading">
             <h2 id="editorHeading">编辑知识点</h2>
             <p class="muted">
