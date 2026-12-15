@@ -418,6 +418,59 @@ try {
     1,
   );
 
+  await other.evaluate(async () => {
+    await transact('textbooks', 'readwrite', (s) => {
+      for (let i = 1; i <= 200; i++)
+        s('textbooks').put({
+          id: 'bulk-' + i,
+          courseId: 'shanghai-primary-english-grade-4',
+          name: 'Page ' + i,
+          page: String(i),
+          unit: i <= 10 ? 'Unit Alpha' : 'Unit Beta',
+          text: 'Example page.',
+          verificationStatus: 'pending',
+          date: '',
+        });
+      s('textbooks').put({
+        id: 'bulk-other',
+        courseId: $('archivedBook').value || 'another-course',
+        name: 'Other',
+        verificationStatus: 'pending',
+      });
+    });
+    await refresh();
+  });
+  await other.selectOption('#materialFilter', 'pending');
+  await other.fill('#bookSearch', 'Unit Alpha');
+  assert.equal(
+    await other.locator('#verifyFilteredPages').textContent(),
+    '批量核实 10 条',
+  );
+  await other.click('#verifyFilteredPages');
+  await other.waitForFunction(
+    () => !$('verifyFilteredPages').disabled && $('verifyFilteredPages').hidden,
+  );
+  await other.fill('#bookSearch', '');
+  assert.equal(
+    await other.locator('#verifyFilteredPages').textContent(),
+    '批量核实 190 条',
+  );
+  await other.click('#verifyFilteredPages');
+  await other.waitForFunction(
+    () => !$('verifyFilteredPages').disabled && $('verifyFilteredPages').hidden,
+  );
+  assert.deepEqual(
+    await other.evaluate(() => [
+      state.books.filter(
+        (b) =>
+          b.courseId === 'shanghai-primary-english-grade-4' &&
+          b.verificationStatus === 'parent_confirmed' &&
+          b.date === '',
+      ).length,
+      state.books.find((b) => b.id === 'bulk-other').verificationStatus,
+    ]),
+    [200, 'pending'],
+  );
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

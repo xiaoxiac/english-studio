@@ -646,6 +646,9 @@ function updateVerifyButton() {
   const count = $('bookList').querySelectorAll(
     'input[data-page-id]:checked',
   ).length;
+  const pending = $('bookList').querySelectorAll('input[data-page-id]').length;
+  $('verifyFilteredPages').hidden = !pending;
+  $('verifyFilteredPages').textContent = '批量核实 ' + pending + ' 条';
   $('verifyPages').hidden = !count;
   $('verifyPages').textContent = '确认核实 ' + count + ' 条';
 }

@@ -177,6 +177,7 @@ on('transferPdf', async () => {
     'deletePdf',
     'newMaterial',
     'verifyPages',
+    'verifyFilteredPages',
     'transferTarget',
     'pdfChoice',
     'pdf',
@@ -419,6 +420,7 @@ async function withBookLock(work) {
         'retryPdf',
         'newMaterial',
         'verifyPages',
+        'verifyFilteredPages',
       ]
         .map($)
         .filter((node) => !node.disabled);
@@ -709,6 +711,7 @@ async function pdfJob(mode, signal) {
         'deletePdf',
         'redoPages',
         'verifyPages',
+        'verifyFilteredPages',
         'newMaterial',
         'pdfMode',
         'showPage',
@@ -821,36 +824,60 @@ on('pausePdf', () => {
   pdfPause = true;
   notify('当前页处理完后暂停');
 });
-on('verifyPages', async () => {
-  const selected = [
-    ...$('bookList').querySelectorAll('input[data-page-id]:checked'),
-  ].map((input) => input.dataset.pageId);
-  check(selected.length, '请先展开教材页，勾选已检查的条目');
-  check(
-    confirm(
-      '确认已核对 ' +
-        selected.length +
-        ' 条原文和页码？核实后可用于生成，不改变学习进度。',
+async function verifyMaterialPages(filtered) {
+  check(!pdfRunning, '请先暂停教材解析');
+  const courseId = course();
+  const selector = 'input[data-page-id]' + (filtered ? '' : ':checked');
+  const visible = new Set(
+    [...$('bookList').querySelectorAll(selector)].map(
+      ({ dataset }) => dataset.pageId,
     ),
-    '已取消',
   );
+  const selected = state.books.filter(
+    (row) =>
+      visible.has(row.id) &&
+      row.courseId === courseId &&
+      row.verificationStatus === 'pending',
+  );
+  check(selected.length, '当前没有可核实的条目');
+  const title = $('bookId').selectedOptions[0].textContent;
+  const search = $('bookSearch').value.trim();
+  const scope = filtered
+    ? search
+      ? '当前搜索匹配的待核实条目'
+      : '当前教材的全部待核实条目'
+    : '已勾选的条目';
+  if (
+    !confirm(
+      '将「' +
+        title +
+        '」中' +
+        scope +
+        '共 ' +
+        selected.length +
+        ' 条标为已核实？此操作只更新核实状态。',
+    )
+  )
+    return;
   await transact('textbooks', 'readwrite', (s) => {
-    for (const id of selected) {
-      const req = s('textbooks').get(id);
+    for (const original of selected) {
+      const req = s('textbooks').get(original.id);
       req.onsuccess = () => {
-        const b = req.result;
+        const row = req.result;
         check(
-          b &&
-            b.verificationStatus === 'pending' &&
-            b.updatedAt === state.books.find((r) => r.id === id)?.updatedAt,
-          '条目已变更，请刷新后重新核对',
+          row?.verificationStatus === 'pending' &&
+            row.courseId === courseId &&
+            JSON.stringify(row) === JSON.stringify(original),
+          '教材条目已变更，请刷新列表后重试',
         );
         s('textbooks').put(
-          versioned(b, { ...b, verificationStatus: 'parent_confirmed' }),
+          versioned(row, { ...row, verificationStatus: 'parent_confirmed' }),
         );
       };
     }
   });
   await refresh();
   notify('已核实 ' + selected.length + ' 条');
-});
+}
+on('verifyPages', () => verifyMaterialPages(false));
+on('verifyFilteredPages', () => verifyMaterialPages(true));
