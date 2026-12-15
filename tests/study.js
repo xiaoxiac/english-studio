@@ -516,11 +516,15 @@ try {
     return { partial, complete };
   });
   await other.click('#dedupePages');
+  await other.waitForFunction(() =>
+    $('dedupeSummary').textContent.includes('找到 44 组'),
+  );
   assert.equal(
     await other.locator('#dedupeGroups input[type=checkbox]:checked').count(),
     43,
   );
   assert.equal(await other.locator('#dedupeGroups section').count(), 44);
+  await other.check('#dedupeApproval');
   await other.click('#applyDedupe');
   await other.waitForFunction(() =>
     $('toast').textContent.includes('移除了 43 条'),
@@ -560,6 +564,37 @@ try {
     }
   }, bulkDedupe.complete);
   assert.deepEqual(plan, [false, 2]);
+  await other.selectOption('#bookId', existing);
+  await other.click('#dedupePages');
+  await other.waitForFunction(() =>
+    $('dedupeSummary').textContent.includes('未找到'),
+  );
+  assert.equal(await other.isVisible('#dedupeDialog'), true);
+  assert.equal(await other.isDisabled('#applyDedupe'), true);
+  await other.click('#closeDedupe');
+  const offset = await other.evaluate(() => {
+    const courseId = 'offset';
+    const make = (id, page, pdfId) => ({
+      id,
+      page,
+      courseId,
+      pdfId,
+      text: 'This is a unique long sample for identifying the page.',
+    });
+    return duplicateMaterialGroups(
+      [
+        make('manual', '85'),
+        make('p:2', '93', 'p'),
+        {
+          id: 'other',
+          courseId: 'elsewhere',
+          text: 'This is a unique long sample for identifying the page.',
+        },
+      ],
+      courseId,
+    ).map(({ pages, matched, items }) => [pages, matched, items.length]);
+  });
+  assert.deepEqual(offset, [[[85, 93], false, 2]]);
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

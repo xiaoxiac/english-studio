@@ -894,51 +894,56 @@ on('verifyFilteredPages', () => verifyMaterialPages(true));
 // Partial scans and complete books use separate PDF IDs, but may contain
 // matching printed pages. Require confirmation before merging their records.
 function duplicateMaterialGroups(books, courseId) {
+  const rows = books.filter((row) => row.courseId === courseId);
+  const signatures = new Map();
   const byPage = new Map();
-  for (const row of books) {
-    const page = printedPage(row.page);
-    if (
-      row.courseId !== courseId ||
-      !page ||
-      !row.pdfId ||
-      row.id !== row.pdfId + ':' + row.pdfPage
-    )
-      continue;
-    if (!byPage.has(page)) byPage.set(page, []);
-    byPage.get(page).push(row);
+  function add(groups, key, row) {
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
   }
-  const normalize = (value) =>
-    String(value || '')
-      .normalize('NFKC')
-      .toLowerCase()
-      .replace(/\s+/g, '');
-  return [...byPage]
-    .filter(([, items]) => new Set(items.map((row) => row.pdfId)).size > 1)
-    .sort(([left], [right]) => left - right)
-    .map(([page, items]) => {
-      const rank = (row) =>
-        8 * Number(!!row.history?.length || row.pinned || row.includeImage) +
-        4 * Number(!!row.date || !!row.studyStatus) +
-        2 * Number(row.verificationStatus === 'parent_confirmed');
-      items.sort(
-        (a, b) =>
-          rank(b) - rank(a) || recentFirst(a, b) || a.id.localeCompare(b.id),
-      );
-      const matches = (field) => {
-        const signature = normalize(items[0][field]);
-        return (
-          signature.length >= 24 &&
-          items.every((row) => normalize(row[field]) === signature)
-        );
-      };
-      return {
-        page,
-        items,
-        matched:
-          new Set(items.map((row) => row.pdfId)).size === items.length &&
-          (matches('extractedText') || matches('text')),
-      };
-    });
+  for (const row of rows) {
+    const page = printedPage(row.page);
+    if (page) add(byPage, page, row);
+    // Prefer the text embedded in a PDF. For scanned or manually imported
+    // pages fall back to the extracted lesson text.
+    for (const field of ['extractedText', 'text']) {
+      const signature = String(row[field] || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[\p{P}\s]+/gu, '');
+      if (signature.length >= 28) add(signatures, field + ':' + signature, row);
+    }
+  }
+  const grouped = new Set();
+  const groups = [];
+  function addGroup(items, matched) {
+    const pages = [
+      ...new Set(items.map((row) => printedPage(row.page)).filter(Boolean)),
+    ].sort((a, b) => a - b);
+    const rank = (row) =>
+      8 * Number(!!row.history?.length || row.pinned || row.includeImage) +
+      4 * Number(!!row.date || !!row.studyStatus) +
+      2 * Number(row.verificationStatus === 'parent_confirmed');
+    items.sort(
+      (a, b) =>
+        rank(b) - rank(a) || recentFirst(a, b) || a.id.localeCompare(b.id),
+    );
+    for (const row of items) grouped.add(row.id);
+    groups.push({ pages, items, matched: matched && pages.length <= 1 });
+  }
+  // Organize exact-text matches before falling back to printed page numbers
+  // so an incorrect page offset doesn't obscure a matching original.
+  for (const candidates of signatures.values()) {
+    const items = candidates.filter((row) => !grouped.has(row.id));
+    if (items.length > 1) addGroup(items, true);
+  }
+  for (const candidates of byPage.values()) {
+    const items = candidates.filter((row) => !grouped.has(row.id) && row.pdfId);
+    if (new Set(items.map((row) => row.pdfId)).size > 1) addGroup(items, false);
+  }
+  return groups.sort(
+    (a, b) => (a.pages[0] || Infinity) - (b.pages[0] || Infinity),
+  );
 }
 let dedupeReview;
 function updateDedupeCount() {
@@ -948,90 +953,115 @@ function updateDedupeCount() {
       total + (group.checkbox.checked ? group.items.length - 1 : 0),
     0,
   );
-  $('applyDedupe').disabled = !count;
+  $('applyDedupe').disabled = !count || !$('dedupeApproval').checked;
   $('applyDedupe').textContent = count
     ? '合并并移除 ' + count + ' 条重复记录'
     : '确认去重';
 }
 on('dedupeGroups', updateDedupeCount, 'change');
+on('dedupeApproval', updateDedupeCount, 'change');
 on('selectDedupeGroups', () => {
-  if (
-    !confirm(
-      '全部同页组也包含摘要有差异的页面。选中前请确保这些 PDF 属于同一册教材、页码对应一致。继续全选？',
-    )
-  )
-    return;
   for (const group of dedupeReview.groups) group.checkbox.checked = true;
   updateDedupeCount();
 });
 on('closeDedupe', () => $('dedupeDialog').close());
 on('dedupePages', async () => {
-  check(!pdfRunning, '请先暂停教材解析');
-  check(!cloud.bookDirty, '请先保存教材编辑');
-  const courseId = course();
-  const book = $('bookId').selectedOptions[0].textContent;
-  const groups = duplicateMaterialGroups(state.books, courseId);
-  check(groups.length, '这本教材没有找到跨 PDF 的同印刷页码记录');
-  const filenames = new Map(
-    [...$('pdfChoice').options].map((option) => [
-      option.value,
-      option.textContent,
-    ]),
-  );
-  const display = (row) =>
-    (filenames.get(row.pdfId) || 'PDF ' + row.pdfId.slice(-8)) +
-    ' · 文件第 ' +
-    row.pdfPage +
-    ' 页' +
-    (row.verificationStatus === 'parent_confirmed' ? ' · 已核实' : '') +
-    (row.date ? ' · 已学 ' + row.date : '') +
-    (row.history?.length ? ' · 有历史版本' : '');
-  dedupeReview = { courseId, book, groups };
-  $('dedupeSummary').textContent =
-    book + ' · 有 ' + groups.length + ' 组同页记录';
-  $('dedupeGroups').replaceChildren(
-    ...groups.map((group) => {
-      const checkbox = el('input');
-      checkbox.type = 'checkbox';
-      checkbox.checked = group.matched;
-      const label = el(
-        'label',
-        '教材第 ' +
-          group.page +
-          ' 页 · ' +
-          group.items.length +
-          ' 份' +
-          (group.matched ? '' : ' · 请核对内容'),
-      );
-      label.prepend(checkbox);
-      const keeper = el('select');
-      options(
-        keeper,
-        Object.fromEntries(group.items.map((row) => [row.id, display(row)])),
-      );
-      const choose = el('label', '保留为当前版本');
-      choose.append(keeper);
-      const details = el('details');
-      details.append(el('summary', '对比来源与内容'));
-      for (const row of group.items) {
-        details.append(
-          el('p', display(row)),
-          el(
-            'pre',
-            [row.name, row.text, row.vocabulary, row.grammar, row.patterns]
-              .filter(Boolean)
-              .join('\n'),
-          ),
-        );
-      }
-      const box = el('section', null, 'dedupeGroup');
-      box.append(label, choose, details);
-      Object.assign(group, { checkbox, keeper });
-      return box;
-    }),
-  );
-  updateDedupeCount();
   $('dedupeDialog').showModal();
+  $('dedupeGroups').replaceChildren();
+  $('dedupeSummary').textContent = '正在扫描当前教材…';
+  $('dedupeError').textContent = '';
+  $('dedupeApproval').checked = false;
+  $('dedupeControls').hidden = true;
+  $('dedupeGroupActions').hidden = true;
+  $('applyDedupe').disabled = true;
+  dedupeReview = null;
+  try {
+    check(!pdfRunning, '请先暂停教材解析');
+    check(!cloud.bookDirty, '请先保存教材编辑');
+    const courseId = course();
+    const book = $('bookId').selectedOptions[0].textContent;
+    const books = await allRecords('textbooks');
+    const groups = duplicateMaterialGroups(books, courseId);
+    if (!groups.length) {
+      const count = books.filter((row) => row.courseId === courseId).length;
+      $('dedupeSummary').textContent =
+        book +
+        ' · 已扫描 ' +
+        count +
+        ' 条。未找到文字一致或来自不同 PDF 的同印刷页码条目。若页面明显重复，请检查两条记录的页码是否一致。';
+      return;
+    }
+    if (!$('dedupeDialog').open) return;
+    $('dedupeControls').hidden = false;
+    $('dedupeGroupActions').hidden = false;
+    const filenames = new Map(
+      [...$('pdfChoice').options].map((option) => [
+        option.value,
+        option.textContent,
+      ]),
+    );
+    const display = (row) =>
+      (row.pdfId
+        ? (filenames.get(row.pdfId) || 'PDF ' + row.pdfId.slice(-8)) +
+          ' · 文件第 ' +
+          row.pdfPage +
+          ' 页'
+        : '无 PDF 来源') +
+      ' · 教材页码 ' +
+      (row.page || '未填') +
+      (row.verificationStatus === 'parent_confirmed' ? ' · 已核实' : '') +
+      (row.date ? ' · 已学 ' + row.date : '') +
+      (row.history?.length ? ' · 有历史版本' : '');
+    dedupeReview = { courseId, book, groups };
+    $('dedupeSummary').textContent =
+      book + ' · 找到 ' + groups.length + ' 组疑似重复记录';
+    $('dedupeGroups').replaceChildren(
+      ...groups.map((group) => {
+        const checkbox = el('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = group.matched;
+        const label = el(
+          'label',
+          (group.pages.length
+            ? '教材页 ' + group.pages.join(' / ')
+            : '未标注教材页码') +
+            ' · ' +
+            group.items.length +
+            ' 份' +
+            (group.matched ? '' : ' · 请核对内容'),
+        );
+        label.prepend(checkbox);
+        const keeper = el('select');
+        options(
+          keeper,
+          Object.fromEntries(group.items.map((row) => [row.id, display(row)])),
+        );
+        const choose = el('label', '保留为当前版本');
+        choose.append(keeper);
+        const details = el('details');
+        details.append(el('summary', '对比来源与内容'));
+        for (const row of group.items) {
+          details.append(
+            el('p', display(row)),
+            el(
+              'pre',
+              [row.name, row.text, row.vocabulary, row.grammar, row.patterns]
+                .filter(Boolean)
+                .join('\n'),
+            ),
+          );
+        }
+        const box = el('section', null, 'dedupeGroup');
+        box.append(label, choose, details);
+        Object.assign(group, { checkbox, keeper });
+        return box;
+      }),
+    );
+    updateDedupeCount();
+  } catch (error) {
+    $('dedupeSummary').textContent = '扫描未完成';
+    $('dedupeError').textContent = safeMessage(error.message);
+  }
 });
 on('applyDedupe', async () => {
   const review = dedupeReview;
@@ -1046,58 +1076,53 @@ on('applyDedupe', async () => {
     (total, group) => total + group.items.length - 1,
     0,
   );
-  if (
-    !count ||
-    !confirm(
-      '合并「' +
-        review.book +
-        '」中的 ' +
-        groups.length +
-        ' 组教材页，并移除 ' +
-        count +
-        ' 条重复记录？原 PDF 保留，其他解析内容存入保留页的历史版本。启用同步后，去重结果会同步到其他设备。',
-    )
-  )
-    return;
-  await withBookLock(async () => {
-    await transact(['textbooks', 'files', 'syncLocal'], 'readwrite', (s) => {
-      for (const { items, keep } of groups) {
-        for (const original of items) {
-          const request = s('textbooks').get(original.id);
-          request.onsuccess = () =>
-            check(
-              JSON.stringify(request.result) === JSON.stringify(original),
-              '有页面已改动，请重新扫描后确认',
-            );
+  if (!count || !$('dedupeApproval').checked) return;
+  $('dedupeError').textContent = '';
+  try {
+    await withBookLock(async () => {
+      await transact(['textbooks', 'files', 'syncLocal'], 'readwrite', (s) => {
+        for (const { items, keep } of groups) {
+          for (const original of items) {
+            const request = s('textbooks').get(original.id);
+            request.onsuccess = () =>
+              check(
+                JSON.stringify(request.result) === JSON.stringify(original),
+                '有页面已改动，请重新扫描后确认',
+              );
+          }
+          const removed = items.filter((row) => row.id !== keep.id);
+          const history = [...(keep.history || [])];
+          const mergedIds = new Set(keep.mergedPdfPageIds || []);
+          for (const row of removed) {
+            const {
+              history: previous = [],
+              mergedPdfPageIds = [],
+              ...snapshot
+            } = row;
+            history.push(...previous, snapshot);
+            if (row.pdfId) mergedIds.add(row.id);
+            for (const id of mergedPdfPageIds) mergedIds.add(id);
+            s('textbooks').delete(row.id);
+            if (row.imageId === 'image:' + row.id)
+              removeBookFile(s, row.imageId);
+          }
+          mergedIds.delete(keep.id);
+          s('textbooks').put({
+            ...keep,
+            history,
+            mergedPdfPageIds: [...mergedIds],
+            updatedAt: now(),
+          });
         }
-        const removed = items.filter((row) => row.id !== keep.id);
-        const history = [...(keep.history || [])];
-        const mergedIds = new Set(keep.mergedPdfPageIds || []);
-        for (const row of removed) {
-          const {
-            history: previous = [],
-            mergedPdfPageIds = [],
-            ...snapshot
-          } = row;
-          history.push(...previous, snapshot);
-          for (const id of [row.id, ...mergedPdfPageIds]) mergedIds.add(id);
-          s('textbooks').delete(row.id);
-          if (row.imageId === 'image:' + row.id) removeBookFile(s, row.imageId);
-        }
-        mergedIds.delete(keep.id);
-        s('textbooks').put({
-          ...keep,
-          history,
-          mergedPdfPageIds: [...mergedIds],
-          updatedAt: now(),
-        });
-      }
+      });
+      $('dedupeDialog').close();
+      dedupeReview = null;
+      await refresh();
     });
-    $('dedupeDialog').close();
-    dedupeReview = null;
-    await refresh();
-  });
-  notify(
-    '已合并 ' + groups.length + ' 组教材页，移除了 ' + count + ' 条重复记录',
-  );
+    notify(
+      '已合并 ' + groups.length + ' 组教材页，移除了 ' + count + ' 条重复记录',
+    );
+  } catch (error) {
+    $('dedupeError').textContent = safeMessage(error.message);
+  }
 });

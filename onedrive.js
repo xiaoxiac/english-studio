@@ -12,7 +12,7 @@ const cloud = {
 let cloudTimer;
 $('cloudPanel')
   .querySelector('h2')
-  .append(el('small', ' · v8.0.7', 'muted'));
+  .append(el('small', ' · v8.0.8', 'muted'));
 function cloudStatus(text) {
   text = safeMessage(text);
   $('cloudInfo').textContent = text;
