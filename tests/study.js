@@ -692,6 +692,47 @@ try {
     }
   });
   assert.deepEqual(imports, [1, 1, [1, 2, 3], 'two.pdf', 2, true]);
+  await other.evaluate(async () => {
+    await transact('textbooks', 'readwrite', (s) => {
+      for (const [id, name, edition] of [
+        ['alpha', 'Sample Reader', 'Book 1'],
+        ['beta', 'Sample Reader', 'Book 2'],
+      ]) {
+        s('textbooks').put({ id, name, edition, progress: '第 3 页' });
+        s('textbooks').put({
+          id: id + '-page',
+          courseId: id,
+          name: 'Sample Lesson',
+          page: '3',
+          date: today(),
+          verificationStatus: 'parent_confirmed',
+          vocabulary: 'read',
+        });
+      }
+      s('textbooks').put({
+        id: 'alpha-booklet',
+        courseId: 'alpha',
+        name: 'Example',
+        booklet: 'Level A/Example.pdf',
+        page: '1',
+        date: today(),
+        verificationStatus: 'parent_confirmed',
+        vocabulary: 'learn',
+      });
+    });
+    await refresh();
+    view('daily');
+  });
+  await other.click('#previewContext');
+  const references = await other.locator('#contextSize ul').first().innerText();
+  assert.match(references, /Sample Reader Book 1 · 教材印刷页 3/);
+  assert.match(references, /Sample Reader Book 2 · 教材印刷页 3/);
+  assert.match(
+    references,
+    /Sample Reader Book 1 · Example\.pdf · 小册子页码 1/,
+  );
+  const recent = await other.locator('#contextSize ul').last().innerText();
+  assert.match(recent, /Sample Reader Book 2 · 教材印刷页 3/);
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

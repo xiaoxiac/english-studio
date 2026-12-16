@@ -981,6 +981,45 @@ function config(usePlan = true) {
   }
   return { ...c, tts, voice: $('ttsVoice').value };
 }
+function previewMaterialPages(rows) {
+  const books = new Map(
+    state.books.filter((book) => !book.courseId).map((book) => [book.id, book]),
+  );
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.courseId, row.booklet || '']);
+    if (!groups.has(key)) {
+      const book = books.get(row.courseId);
+      const title = book
+        ? [book.name, book.edition, book.level].filter(Boolean).join(' ')
+        : row.book || '未命名教材';
+      groups.set(key, {
+        title,
+        booklet: row.booklet,
+        pages: new Set(),
+        unnumbered: 0,
+      });
+    }
+    const group = groups.get(key);
+    if (row.page) group.pages.add(String(row.page));
+    else group.unnumbered++;
+  }
+  const list = el('ul', null, 'contextPages');
+  for (const { title, booklet, pages, unnumbered } of groups.values()) {
+    const row = el('li');
+    row.append(el('strong', title), ' · ');
+    if (booklet) row.append(booklet.split(/[\\/]/).at(-1), ' · ');
+    if (pages.size)
+      row.append(
+        (booklet ? '小册子页码 ' : '教材印刷页 ') + [...pages].join('、'),
+      );
+    if (unnumbered)
+      row.append((pages.size ? ' · 另有 ' : '') + unnumbered + ' 条未填页码');
+    list.append(row);
+  }
+  if (!groups.size) list.append(el('li', '无'));
+  return list;
+}
 function previewContext() {
   const ctx = trainingContext(
     state,
@@ -988,31 +1027,41 @@ function previewContext() {
   );
   $('prompt').value = promptFor(ctx);
   const size = Math.ceil($('prompt').value.length / 2);
-  $('contextSize').textContent =
-    '粗估 ' +
-    size +
-    ' Token · ' +
-    ctx.material.length +
-    ' 条教材 · ' +
-    ctx.classes.length +
-    ' 节课堂 · ' +
-    ctx.feedback.length +
-    ' 条反馈 · 各教材近 ' +
-    (ctx.config.recentDays || 7) +
-    ' 天及指定范围 ' +
-    (ctx.studyTargets?.recent.length || 0) +
-    ' 条，旧知 ' +
-    (ctx.studyTargets?.review.length || 0) +
-    ' 条，教材薄弱条目 ' +
-    (ctx.studyTargets?.weak.length || 0) +
-    ' 条 · ' +
-    ctx.summaries.length +
-    ' 份总结 · 教材页 ' +
-    (ctx.material
-      .map((b) => b.page)
-      .filter(Boolean)
-      .join('、') || '未指定') +
-    (size > 30000 ? ' · 超过 30K 目标，可缩小教材范围' : '');
+  $('contextSize').replaceChildren(
+    el(
+      'p',
+      '粗估 ' +
+        size +
+        ' Token · 教材参考 ' +
+        ctx.material.length +
+        ' 条 · ' +
+        ctx.classes.length +
+        ' 节课堂 · ' +
+        ctx.feedback.length +
+        ' 条反馈 · ' +
+        '旧知 ' +
+        (ctx.studyTargets?.review.length || 0) +
+        ' 条 · 教材薄弱点 ' +
+        (ctx.studyTargets?.weak.length || 0) +
+        ' 条 · ' +
+        ctx.summaries.length +
+        ' 份总结' +
+        (size > 30000 ? ' · 超过 30K 目标，可缩小教材范围' : ''),
+    ),
+    el('strong', '教材参考页'),
+    previewMaterialPages(ctx.material),
+    el(
+      'strong',
+      '近期及指定范围重点 · ' +
+        ctx.studyTargets.from +
+        ' 至 ' +
+        ctx.studyTargets.through +
+        ' · ' +
+        ctx.studyTargets.recent.length +
+        ' 条',
+    ),
+    previewMaterialPages(ctx.studyTargets.recent),
+  );
   return ctx;
 }
 on('previewContext', previewContext);

@@ -1161,3 +1161,9 @@ html {
   min-inline-size: 0;
   border: 1px solid var(--line);
 }
+
+.contextPages {
+  margin: 4px 0 12px;
+  padding-inline-start: 1.4em;
+  overflow-wrap: anywhere;
+}
