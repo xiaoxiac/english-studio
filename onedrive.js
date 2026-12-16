@@ -12,7 +12,7 @@ const cloud = {
 let cloudTimer;
 $('cloudPanel')
   .querySelector('h2')
-  .append(el('small', ' · v8.0.9', 'muted'));
+  .append(el('small', ' · v8.0.10', 'muted'));
 function cloudStatus(text) {
   text = safeMessage(text);
   $('cloudInfo').textContent = text;
@@ -208,132 +208,238 @@ function connectedStore(signal) {
 }
 // Keep the settings page lightweight even when a fresh import conflicts
 // across hundreds of pages. Materialize version text only on expansion.
-let pendingCloudIssues = [],
-  conflictPage = 0;
+const conflictLabels = {
+  profile: '学习档案',
+  textbooks: '教材和解析页',
+  learningEvents: '学习记录',
+  lessons: '练习课件',
+  usage: '用量记录',
+  files: 'PDF 和页面附件',
+  mp3: '音频',
+};
+let pendingCloudIssues = [];
+let conflictPage = 0;
+let conflictScope = '';
+let conflictRule = 'local';
+
+function conflictBook(issue) {
+  const entry = issue.choices.find((choice) => choice?.courseId);
+  if (entry) return entry.courseId;
+  if (issue.table === 'textbooks' && issue.choices.some(Boolean))
+    return issue.id;
+  if (issue.table === 'files') {
+    return state.books.find(
+      (book) =>
+        !book.courseId &&
+        (issue.id.startsWith('pdf:' + book.id + ':') ||
+          issue.id.startsWith('image:pdf:' + book.id + ':')),
+    )?.id;
+  }
+}
+function conflictChoice(issue, rule) {
+  if (rule === 'local') return issue.localChoice;
+  if (rule === 'remote')
+    return issue.remoteChoices.length === 1 ? issue.remoteChoices[0] : -1;
+  // Deletions and older records may have no reliable modification date.
+  const dates = issue.choices.map((choice) =>
+    Date.parse(choice?.updatedAt || choice?.createdAt),
+  );
+  if (!dates.every(Number.isFinite)) return -1;
+  const max = Math.max(...dates);
+  const first = dates.indexOf(max);
+  return dates.lastIndexOf(max) === first ? first : -1;
+}
+
+function renderConflict(issue, updateActions) {
+  const { table, choices, fingerprint, localChoice, remoteChoices } = issue;
+  const record = choices.find(Boolean);
+  const title = [
+    record?.name || record?.title || conflictLabels[table] || table,
+    record?.page ? '第 ' + record.page + ' 页' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const box = el('details');
+  const summary = el('summary', title);
+  box.append(summary);
+  const labels = choices.map((choice, i) => {
+    const source =
+      i === localChoice ? '本机' : remoteChoices.includes(i) ? '云端' : '版本';
+    return source + ' ' + (i + 1) + (choice === null ? ' · 删除' : '');
+  });
+  function updateSelection() {
+    const index = cloud.decisions.get(fingerprint);
+    summary.textContent =
+      title + (index === undefined ? '' : ' · 已选 ' + labels[index]);
+  }
+  updateSelection();
+  box.addEventListener('toggle', () => {
+    if (!box.open || box.children.length > 1) return;
+    const select = el('select');
+    select.setAttribute('aria-label', '为「' + title + '」选择版本');
+    options(select, {
+      '': '暂不处理',
+      ...Object.fromEntries(labels.map((label, i) => ['v' + i, label])),
+    });
+    if (cloud.decisions.has(fingerprint))
+      select.value = 'v' + cloud.decisions.get(fingerprint);
+    select.addEventListener('change', () => {
+      if (select.value)
+        cloud.decisions.set(fingerprint, Number(select.value.slice(1)));
+      else cloud.decisions.delete(fingerprint);
+      updateSelection();
+      updateActions();
+    });
+    box.append(select);
+    choices.forEach((choice, i) => {
+      const text = choice ? stringify(choice) : '已删除';
+      box.append(
+        el('p', labels[i]),
+        el(
+          'pre',
+          text.length > 10000 ? text.slice(0, 10000) + '\n… 预览已截断' : text,
+        ),
+      );
+    });
+  });
+  return box;
+}
+
 function renderCloudIssues() {
   const root = $('cloudIssues');
   root.replaceChildren();
   root.hidden = !pendingCloudIssues.length;
   if (root.hidden) return;
-  const pageSize = 10,
-    start = conflictPage * pageSize;
-  const issues = pendingCloudIssues;
-  root.append(el('p', '冲突 ' + issues.length + ' 条 · 每次显示最多 10 条'));
-  const canBatch = issues.filter(
-    (issue) =>
-      ['textbooks', 'files'].includes(issue.table) &&
-      issue.choices.length === 2 &&
-      issue.localChoice >= 0 &&
-      issue.remoteChoices.length === 1 &&
-      issue.localChoice !== issue.remoteChoices[0] &&
-      issue.choices.every(Boolean),
-  );
-  if (canBatch.length) {
-    const control = el('select');
-    control.setAttribute('aria-label', '批量处理教材范围');
-    const byBook = new Map();
-    for (const issue of canBatch) {
-      const row = issue.choices[issue.localChoice];
-      const id =
-        row.courseId ||
-        (issue.table === 'textbooks'
-          ? row.id
-          : state.books.find(
-              (b) => !b.courseId && issue.id.includes('pdf:' + b.id + ':'),
-            )?.id) ||
-        '';
-      if (!byBook.has(id)) byBook.set(id, []);
-      byBook.get(id).push(issue);
-    }
-    const labels = Object.fromEntries(
-      [...byBook.keys()].map((id) => [
-        id,
-        state.books.find((b) => b.id === id)?.name || '未标注教材的条目',
-      ]),
-    );
-    options(control, labels);
-    const bar = el('div', null, 'actions');
-    function renderActions() {
-      const selection = byBook.get(control.value) || [];
-      const choose = (local) =>
-        action(
-          selection.length + ' 条 · ' + (local ? '保留本机' : '采用云端'),
-          async () => {
-            if (cloud.controller) return notify('请等待本次同步结束');
-            if (
-              !confirm(
-                '对「' +
-                  control.selectedOptions[0].textContent +
-                  '」的 ' +
-                  selection.length +
-                  ' 条冲突统一' +
-                  (local ? '保留本机' : '采用云端') +
-                  '版本？',
-              )
-            )
-              return;
-            for (const issue of selection)
-              cloud.decisions.set(
-                issue.fingerprint,
-                local ? issue.localChoice : issue.remoteChoices[0],
-              );
-            await syncNow();
-          },
-        );
-      bar.replaceChildren(choose(true), choose(false));
-    }
-    control.addEventListener('change', renderActions);
-    root.append(control, bar);
-    renderActions();
+  const byScope = new Map([['', pendingCloudIssues]]);
+  const scopes = { '': '全部冲突' };
+  function addScope(key, label, issue) {
+    if (!byScope.has(key)) byScope.set(key, []);
+    byScope.get(key).push(issue);
+    scopes[key] = label;
   }
-  for (const {
-    table,
-    id,
-    choices,
-    fingerprint,
-    localChoice,
-    remoteChoices,
-  } of issues.slice(start, start + pageSize)) {
-    const box = el('details');
-    const record = choices.find(Boolean);
-    box.append(
+  const bookNames = new Map(
+    state.books
+      .filter((book) => !book.courseId)
+      .map((book) => [book.id, book.name]),
+  );
+  for (const issue of pendingCloudIssues) {
+    addScope(
+      'table:' + issue.table,
+      conflictLabels[issue.table] || issue.table,
+      issue,
+    );
+    const book = conflictBook(issue);
+    if (book)
+      addScope(
+        'book:' + book,
+        '教材 · ' +
+          (bookNames.get(book) || issue.choices.find(Boolean)?.name || book),
+        issue,
+      );
+  }
+  if (!byScope.has(conflictScope)) conflictScope = '';
+  const issues = byScope.get(conflictScope);
+  const pageSize = 10;
+  conflictPage = Math.min(
+    conflictPage,
+    Math.ceil(issues.length / pageSize) - 1,
+  );
+  const start = conflictPage * pageSize;
+  root.append(
+    el(
+      'p',
+      '冲突 ' +
+        pendingCloudIssues.length +
+        ' 条 · 当前范围 ' +
+        issues.length +
+        ' 条',
+    ),
+  );
+  const scope = el('select');
+  scope.setAttribute('aria-label', '冲突处理范围');
+  options(scope, scopes, conflictScope);
+  scope.addEventListener('change', () => {
+    conflictScope = scope.value;
+    conflictPage = 0;
+    renderCloudIssues();
+  });
+  const rule = el('select');
+  rule.setAttribute('aria-label', '批量选择规则');
+  options(
+    rule,
+    {
+      local: '保留本机版本',
+      remote: '采用唯一云端版本',
+      latest: '采用最后修改的版本',
+    },
+    conflictRule,
+  );
+  rule.addEventListener('change', () => {
+    conflictRule = rule.value;
+    renderCloudIssues();
+  });
+  const applicable = issues
+    .map((issue) => ({ issue, index: conflictChoice(issue, conflictRule) }))
+    .filter(({ index }) => index >= 0);
+  const selectBatch = action('批量选择 ' + applicable.length + ' 条', () => {
+    for (const { issue, index } of applicable)
+      cloud.decisions.set(issue.fingerprint, index);
+    renderCloudIssues();
+  });
+  selectBatch.disabled = !applicable.length;
+  const toolbar = el('div', null, 'actions');
+  toolbar.append(scope, rule, selectBatch);
+  root.append(toolbar);
+  if (applicable.length < issues.length)
+    root.append(
       el(
-        'summary',
-        '版本冲突 · ' +
-          (record?.name || record?.title || table) +
-          ' ' +
-          (record?.page ? '第 ' + record.page + ' 页' : ''),
+        'small',
+        '此规则可选择 ' +
+          applicable.length +
+          ' 条。其余可换规则或展开查看版本。',
+        'muted',
       ),
     );
-    box.addEventListener('toggle', () => {
-      if (!box.open || box.children.length > 1) return;
-      choices.forEach((choice, i) => {
-        const source =
-          i === localChoice
-            ? '本机'
-            : remoteChoices?.includes(i)
-              ? '云端'
-              : '版本';
-        const label = source + ' ' + (i + 1);
-        const text = choice ? stringify(choice) : '已删除';
-        box.append(
-          el('p', label),
-          el(
-            'pre',
-            text.length > 10000
-              ? text.slice(0, 10000) + '\\n… 预览已截断'
-              : text,
-          ),
-          action('采用' + label, async () => {
-            if (!confirm('确认采用此版本并同步到其他设备？')) return;
-            cloud.decisions.set(fingerprint, i);
-            await syncNow();
-          }),
-        );
-      });
-    });
-    root.append(box);
+  const apply = action('应用选择并同步', async () => {
+    if (!cloud.session || cloud.controller || tasks.size) {
+      notify('请先连接 OneDrive，并等待当前任务结束');
+      return;
+    }
+    const decisions = new Map(cloud.decisions);
+    const deletions = pendingCloudIssues.filter(
+      (issue) => issue.choices[decisions.get(issue.fingerprint)] === null,
+    ).length;
+    if (
+      !confirm(
+        '确认同步 ' +
+          decisions.size +
+          ' 条已选版本？' +
+          (deletions ? '其中 ' + deletions + ' 条选择了删除版本。' : ''),
+      )
+    )
+      return;
+    root.inert = true;
+    try {
+      await syncNow(true, decisions);
+    } finally {
+      root.inert = false;
+    }
+  });
+  const clear = action('清空选择', () => {
+    cloud.decisions.clear();
+    renderCloudIssues();
+  });
+  function updateActions() {
+    const count = cloud.decisions.size;
+    apply.textContent = '应用 ' + count + ' 条选择并同步';
+    apply.disabled = clear.disabled = !count;
   }
+  const selectionBar = el('div', null, 'actions');
+  selectionBar.append(apply, clear);
+  updateActions();
+  root.append(selectionBar);
+  for (const issue of issues.slice(start, start + pageSize))
+    root.append(renderConflict(issue, updateActions));
   const pager = el('div', null, 'actions');
   if (start)
     pager.append(
@@ -353,7 +459,11 @@ function renderCloudIssues() {
 }
 function showIssues(issues) {
   pendingCloudIssues = issues;
-  conflictPage = 0;
+  if (!issues.length) conflictPage = 0;
+  const current = new Set(issues.map((issue) => issue.fingerprint));
+  for (const key of cloud.decisions.keys()) {
+    if (!current.has(key)) cloud.decisions.delete(key);
+  }
   renderCloudIssues();
 }
 function queueSync(delay = 4000) {
@@ -365,7 +475,7 @@ function queueSync(delay = 4000) {
   }
   cloudTimer = setTimeout(() => syncNow(false), delay);
 }
-async function syncNow(manual = true) {
+async function syncNow(manual = true, submitted = new Map()) {
   if (!cloud.session) {
     if (manual) notify('请先连接并解锁 OneDrive');
     return;
@@ -387,14 +497,13 @@ async function syncNow(manual = true) {
         activeSession,
         cloud.options,
         signal,
-        cloud.decisions,
+        submitted,
       );
     const result = await (navigator.locks
       ? navigator.locks.request('studio-cloud', { signal }, sync)
       : sync());
     signal.throwIfAborted();
     const { writes, changes, issues } = result;
-    cloud.decisions.clear();
     showIssues(issues);
     if (writes.length) {
       await refresh();
@@ -434,7 +543,7 @@ async function syncNow(manual = true) {
     localStorage.setItem('studio.cloudLog', $('cloudLog').textContent);
     cloudStatus(
       issues.length
-        ? '待处理冲突 ' + issues.length + ' 条，请到设置选择版本'
+        ? '待处理冲突 ' + issues.length + ' 条，可在设置批量选择版本'
         : '已同步 · ' + stamp,
     );
   } catch (e) {

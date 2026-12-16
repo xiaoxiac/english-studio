@@ -367,26 +367,34 @@ try {
   );
   await phone.evaluate(async () => {
     await put('profile', { ...state.profile, focus: 'LEFT' });
+    await put('learningEvents', { ...state.events[0], content: 'LEFT' });
     await syncFixture();
   });
   assert.equal(
     await pc.evaluate(async () => {
       await put('profile', { ...state.profile, focus: 'RIGHT' });
+      await put('learningEvents', { ...state.events[0], content: 'RIGHT' });
       return syncFixture();
     }),
-    1,
+    2,
   );
-  await pc.locator('#cloudIssues details summary').first().click();
-  await pc.locator('#cloudIssues details button').first().click();
+  await pc.getByRole('button', { name: '批量选择 2 条', exact: true }).click();
+  assert.equal(await pc.evaluate(() => cloud.decisions.size), 2);
+  // Automatic sync should keep choices staged until explicitly submitted.
+  assert.equal(await pc.evaluate(() => syncFixture()), 2);
+  assert.equal(await pc.evaluate(() => cloud.decisions.size), 2);
+  await pc
+    .getByRole('button', { name: '应用 2 条选择并同步', exact: true })
+    .click();
   await pc.waitForFunction(
     () => !cloud.controller && !$('cloudIssues').children.length,
   );
-  assert.equal(
+  assert.deepEqual(
     await phone.evaluate(async () => {
       await syncFixture();
-      return (await get('profile', 'student')).focus;
+      return [state.profile.focus, state.events[0].content];
     }),
-    'RIGHT',
+    ['RIGHT', 'RIGHT'],
   );
   console.log('PASS two-way edits, deletion markers and conflict resolution');
   await phone.evaluate(async () => {

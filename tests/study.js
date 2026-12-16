@@ -607,6 +607,18 @@ try {
       localChoice: 0,
       remoteChoices: [1],
     }));
+    issues.push({
+      table: 'learningEvents',
+      id: 'multi-head',
+      choices: [
+        { content: '本地课记' },
+        { content: '云端甲' },
+        { content: '云端乙' },
+      ],
+      fingerprint: 'multi-head',
+      localChoice: 0,
+      remoteChoices: [1, 2],
+    });
     showIssues(issues);
     view('options');
   });
@@ -615,6 +627,39 @@ try {
   await other.locator('#cloudIssues details summary').first().click();
   await other.waitForFunction(
     () => $('cloudIssues').querySelectorAll('pre').length === 2,
+  );
+  await other
+    .getByRole('combobox', { name: '冲突处理范围' })
+    .selectOption('table:textbooks');
+  await other
+    .getByRole('button', { name: '批量选择 295 条', exact: true })
+    .click();
+  await other.getByRole('button', { name: '下一页', exact: true }).click();
+  assert.match(
+    await other.locator('#cloudIssues details summary').first().textContent(),
+    /已选 本机/,
+  );
+  await other
+    .getByRole('combobox', { name: '冲突处理范围' })
+    .selectOption('table:learningEvents');
+  await other
+    .getByRole('combobox', { name: '批量选择规则' })
+    .selectOption('remote');
+  assert.equal(
+    await other
+      .getByRole('button', { name: '批量选择 0 条', exact: true })
+      .isDisabled(),
+    true,
+  );
+  await other.locator('#cloudIssues details summary').first().click();
+  await other
+    .getByRole('combobox', { name: /为「学习记录」选择版本/ })
+    .selectOption('v2');
+  assert.equal(
+    await other
+      .getByRole('button', { name: '应用 296 条选择并同步', exact: true })
+      .isEnabled(),
+    true,
   );
   await other.evaluate(() => showIssues([]));
   await other.click('nav [data-view="books"]');
