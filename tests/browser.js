@@ -368,6 +368,25 @@ try {
     delete window.originalSentences;
     $('repeat').value = '1';
   });
+  await run(() => playSegment(0));
+  await wait(() => mode === 'segment' && !audio.paused);
+  await run(() => toggleSegment(0));
+  assert.equal(await run(() => mode), 'paused-segment');
+  await run(() => toggleSegment(0));
+  await wait(() => mode === 'segment' && !audio.paused);
+  await run(() => stop());
+  await ui('wordLookup').check();
+  await run(() => {
+    window.studyChat = provider.chat;
+    provider.chat = async () => ({ value: '这里' });
+  });
+  await page.locator('#sentences .lookupWord').first().click();
+  await wait(() => $('sentences').textContent.includes('这里'));
+  await run(() => {
+    provider.chat = window.studyChat;
+    delete window.studyChat;
+  });
+  await ui('wordLookup').uncheck();
   await page.locator('#qa button').first().click();
   await wait(() => !questionAudio.paused);
   await page.locator('#qa details summary').click();

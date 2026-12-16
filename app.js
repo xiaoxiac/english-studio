@@ -155,6 +155,46 @@ async function run(fn) {
     $('progress').textContent = '';
   }
 }
+function dailyRangeFields(courses) {
+  const container = $('dailyBookRanges');
+  if (!container) return;
+  const current = new Map(
+    [...container.children].map((item) => [
+      item.dataset.courseId,
+      [...item.querySelectorAll('input')].map((input) => input.value),
+    ]),
+  );
+  container.replaceChildren(
+    ...Object.entries(courses).map(([id, title]) => {
+      const item = el('fieldset');
+      item.dataset.courseId = id;
+      item.append(el('legend', title));
+      for (const [index, name] of [
+        '章节或小册子标题',
+        '教材印刷页码范围',
+      ].entries()) {
+        const label = el('label', name);
+        const input = el('input');
+        input.value = current.get(id)?.[index] || '';
+        input.placeholder = index ? '如 57–62' : '如 Unit 4';
+        label.append(input);
+        item.append(label);
+      }
+      return item;
+    }),
+  );
+}
+function readDailyRanges() {
+  return [...$('dailyBookRanges').children]
+    .map((row) => {
+      const [chapter, pages] = [...row.querySelectorAll('input')].map((input) =>
+        input.value.trim(),
+      );
+      check(!pages || textbookPageRange(pages), '请核对各教材的印刷页码范围');
+      return { courseId: row.dataset.courseId, chapter, pages };
+    })
+    .filter((scope) => scope.chapter || scope.pages);
+}
 async function refresh() {
   const [profile, books, events, lessons] = await Promise.all([
     get('profile', 'student'),
@@ -187,6 +227,7 @@ async function refresh() {
   $('archivedBooks').hidden = !archived.length;
   $('archiveBook').disabled = !Object.keys(courses).length;
   options($('dailyForm-courseId'), { '': '各教材近期学习内容', ...courses });
+  dailyRangeFields(courses);
   options($('bookId'), { '': '＋ 添加教材', ...courses });
   options($('transferTarget'), { '': '请选择目标教材', ...courses });
   options($('classForm-courseId'), { '': '未指定', ...courses });
@@ -918,6 +959,9 @@ on('planAfterClass', () => {
 });
 function config(usePlan = true) {
   const c = values('dailyForm');
+  const bookRanges = readDailyRanges();
+  if (bookRanges.length) c.bookRanges = bookRanges;
+  if (c.recentDays === '7') delete c.recentDays;
   check(
     c.date &&
       c.min > 0 &&
@@ -953,7 +997,9 @@ function previewContext() {
     ctx.classes.length +
     ' 节课堂 · ' +
     ctx.feedback.length +
-    ' 条反馈 · 各教材近 7 天 ' +
+    ' 条反馈 · 各教材近 ' +
+    (ctx.config.recentDays || 7) +
+    ' 天及指定范围 ' +
     (ctx.studyTargets?.recent.length || 0) +
     ' 条，旧知 ' +
     (ctx.studyTargets?.review.length || 0) +
@@ -1279,6 +1325,11 @@ on('saveSettings', () => {
 });
 on('probeText', () => probeChat(false));
 on('probeOmni', () => probeChat(true));
+let usageLimit = 30;
+on('moreUsage', () => {
+  usageLimit += 30;
+  return renderUsage();
+});
 async function renderUsage() {
   const usage = (await allRecords('usage')).sort(recentFirst),
     date = $('usageDate').value || today();
@@ -1303,8 +1354,9 @@ async function renderUsage() {
     spent >= Math.min(35, settings.budget)
       ? '本月已知合计约 ¥' + spent.toFixed(2) + ' / ' + settings.budget
       : '';
+  $('moreUsage').hidden = day.length <= usageLimit;
   $('usageList').replaceChildren(
-    ...day.map((e) => {
+    ...day.slice(0, usageLimit).map((e) => {
       const d = el('details');
       d.append(
         el(
@@ -1332,7 +1384,14 @@ async function renderUsage() {
     }),
   );
 }
-on('usageDate', renderUsage, 'change');
+on(
+  'usageDate',
+  () => {
+    usageLimit = 30;
+    return renderUsage();
+  },
+  'change',
+);
 async function storageUI() {
   const estimate = await navigator.storage?.estimate?.().catch(() => null);
   const persistent = await navigator.storage?.persist?.().catch(() => false);
@@ -1526,6 +1585,11 @@ function setup() {
     minutes: ['预计分钟', 'number', 30],
     difficulty: ['难度', { 自适应: '自适应', 降低: '降低', 提高: '提高' }],
     courseId: ['重点教材', {}],
+    recentDays: [
+      '近期学习时间',
+      { 7: '最近 7 天', 14: '最近 14 天', 30: '最近 30 天' },
+      '7',
+    ],
     focus: '重点词汇及语法',
     mix: ['近期 / 薄弱 / 旧知 / 拓展', 'text', '50% / 25% / 15% / 10%'],
     review: ['复习历史薄弱点', 'checkbox', true],

@@ -182,7 +182,7 @@ async function device(protectedDB = false) {
       await syncNow();
       if (!$('cloudInfo').textContent.match(/^(已同步|待处理)/))
         throw Error($('cloudInfo').textContent);
-      return $('cloudIssues').childElementCount;
+      return $('cloudIssues').querySelectorAll(':scope > details').length;
     };
   }, account);
   return page;
@@ -376,7 +376,8 @@ try {
     }),
     1,
   );
-  await pc.locator('#cloudIssues button').first().click();
+  await pc.locator('#cloudIssues details summary').first().click();
+  await pc.locator('#cloudIssues details button').first().click();
   await pc.waitForFunction(
     () => !cloud.controller && !$('cloudIssues').children.length,
   );

@@ -447,6 +447,32 @@ function printedPage(value) {
   );
   return match ? Number(match[1]) : null;
 }
+function textbookPageRange(value) {
+  const single = printedPage(value);
+  if (single) return { start: single, end: single };
+  const parts = String(value ?? '')
+    .trim()
+    .split(/\s*(?:[-–—~〜～]|至|到)\s*/);
+  if (parts.length !== 2) return null;
+  const [start, end] = parts.map(printedPage);
+  return start && end && start <= end ? { start, end } : null;
+}
+function pageInRange(row, range) {
+  const page = printedPage(row.page);
+  return page !== null && range.start <= page && page <= range.end;
+}
+function matchesStudyScope(row, scope) {
+  const chapter = scope.chapter?.trim().toLowerCase();
+  return (
+    (!chapter ||
+      [row.unit, row.lesson, row.name, row.booklet].some((v) =>
+        String(v || '')
+          .toLowerCase()
+          .includes(chapter),
+      )) &&
+    (!scope.pages || pageInRange(row, textbookPageRange(scope.pages)))
+  );
+}
 function spokenPage(text) {
   const digits =
     /(?:\bpage\s+([1-9]\d{0,3})\b|第?\s*([1-9]\d{0,3})\s*页)/i.exec(text);
@@ -548,7 +574,7 @@ function autoPageReason(book, event, events) {
     )
   )
     return '请核对课堂日期，避免旧课覆盖新进度';
-  const before = printedPage(book.progress);
+  const before = textbookPageRange(book.progress)?.end;
   if (book.progress && !before) return '旧进度含文字或页码范围，请先核对';
   if (before && event.pageHint.page <= before) return '页码未前进，可能在复习';
   if (before && event.pageHint.page > before + 10)
@@ -592,7 +618,7 @@ const recentFirst = (a, b) =>
   String(b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt);
 function trainingStudyTargets(state, config, date, random) {
   const cutoff = date > today() ? today() : date;
-  const since = shift(cutoff, -6);
+  const since = shift(cutoff, -(Number(config.recentDays) || 7) + 1);
   const courses = new Map(
     (state.books || [])
       .filter((b) => !b.courseId && !b.archived)
@@ -607,29 +633,64 @@ function trainingStudyTargets(state, config, date, random) {
       .map((w) => w.word.trim().toLowerCase())
       .filter(Boolean),
   );
-  const learned = (state.books || []).filter(
-    (b) =>
-      courses.has(b.courseId) &&
-      b.verificationStatus === 'parent_confirmed' &&
-      b.studyStatus !== 'unlearned' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') &&
-      b.date <= cutoff &&
-      (filled(b.vocabulary) || filled(b.grammar) || filled(b.patterns)),
+  const learned = [];
+  const explicit = new Map(
+    (config.bookRanges || []).map((scope) => [scope.courseId, scope]),
   );
+  for (const b of state.books || []) {
+    const book = courses.get(b.courseId);
+    if (
+      !book ||
+      b.verificationStatus !== 'parent_confirmed' ||
+      b.studyStatus === 'unlearned' ||
+      ![b.vocabulary, b.grammar, b.patterns].some(filled)
+    )
+      continue;
+    if (b.date && b.date > cutoff) continue;
+    const scope = explicit.get(b.courseId);
+    const progress = textbookPageRange(book.progress);
+    const assigned = scope && matchesStudyScope(b, scope);
+    const inRecentProgress =
+      progress &&
+      progress.start !== progress.end &&
+      book.progressDate >= since &&
+      book.progressDate <= cutoff &&
+      pageInRange(b, progress);
+    const recentDate = assigned
+      ? cutoff
+      : inRecentProgress
+        ? book.progressDate
+        : b.date;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(recentDate || ''))
+      learned.push({
+        ...b,
+        recentDate,
+        selected: !scope || assigned,
+        evidence: assigned
+          ? '生成时指定范围'
+          : inRecentProgress
+            ? '教材进度范围'
+            : '学习日期',
+      });
+  }
   const extract = (b) => ({
     id: b.id,
     courseId: b.courseId,
     book: courses.get(b.courseId).name,
     date: b.date,
+    evidence: b.evidence,
+    booklet: b.booklet,
     page: b.page,
     vocabulary: b.vocabulary?.slice(0, 420),
     grammar: b.grammar?.slice(0, 420),
     patterns: b.patterns?.slice(0, 250),
   });
   const recent = learned
-    .filter((b) => b.date >= since)
-    .sort((a, b) => b.date.localeCompare(a.date) || recentFirst(a, b));
-  const old = learned.filter((b) => b.date < since);
+    .filter((b) => b.selected && b.recentDate >= since)
+    .sort(
+      (a, b) => b.recentDate.localeCompare(a.recentDate) || recentFirst(a, b),
+    );
+  const old = learned.filter((b) => b.recentDate < since);
   const weak =
     config.review === false
       ? []
@@ -759,7 +820,8 @@ function buildContext(
     .sort(recentFirst);
   const material = [];
   for (const course of courses) {
-    const currentPage = printedPage(course.progress);
+    const progressRange = textbookPageRange(course.progress);
+    const currentPage = progressRange?.end;
     const ranked = [];
     for (const b of related.filter((b) => b.courseId === course.id)) {
       const page = printedPage(b.page);
@@ -774,7 +836,7 @@ function buildContext(
         b.studyStatus === 'unlearned' ||
         (!currentPage && page && !b.date);
       let score;
-      if (delta === 0) score = 0;
+      if (progressRange && pageInRange(b, progressRange)) score = 0;
       else if (b.pinned) score = 1;
       else if (delta !== null && delta < 0 && delta >= -5)
         score = 2 + Math.abs(delta);
@@ -818,10 +880,12 @@ function buildContext(
         name,
         level,
         edition,
-        progress: printedPage(progress) ? progress : '',
+        progress: textbookPageRange(progress) ? progress : '',
         progressDate,
         progressSource:
-          progress && !printedPage(progress) ? '旧进度待核对' : progressSource,
+          progress && !textbookPageRange(progress)
+            ? '旧进度待核对'
+            : progressSource,
         verificationStatus,
       }),
     ),
@@ -912,7 +976,7 @@ function promptFor(ctx) {
       ? '优先轮换最久未练的薄弱词，在新语境区分认读、理解、听辨、发音和主动使用。'
       : '本次不专门复习历史薄弱点。') +
     (ctx.studyTargets
-      ? '\n优先使用 studyTargets.recent 中各教材最近七天实际学过的词汇、语法及句型，同一天兼顾不同教材，显式选择的重点教材优先。targetVocabulary 与 targetGrammar 填本篇实际用到的条目。studyTargets.review 是本次抽样的更早已学内容，自然融入少量。studyTargets.weak 和 student.review 中的薄弱点可安排同难度新语境与少量拓展。保留来源 ID。近期证据不足时根据已知资料出题，禁止把仅解析、仅预习、仅生成过的内容描述为已学。'
+      ? '\n优先使用 studyTargets.recent 中各教材在所选时间内实际学习或明确指定的词汇、语法及句型，同一天兼顾不同教材，显式选择的重点教材优先。targetVocabulary 与 targetGrammar 填本篇实际用到的条目。studyTargets.review 是本次抽样的更早已学内容，自然融入少量。studyTargets.weak 和 student.review 中的薄弱点可安排同难度新语境与少量拓展。保留来源 ID。近期证据不足时根据已知资料出题，禁止把仅解析、仅预习、仅生成过的内容描述为已学。'
       : '') +
     (c.pronunciation ? '加入 3–5 分钟听辨、模仿、跟读练习。' : '') +
     (ctx.series

@@ -12,7 +12,7 @@ const cloud = {
 let cloudTimer;
 $('cloudPanel')
   .querySelector('h2')
-  .append(el('small', ' · v8.0.8', 'muted'));
+  .append(el('small', ' · v8.0.9', 'muted'));
 function cloudStatus(text) {
   text = safeMessage(text);
   $('cloudInfo').textContent = text;
@@ -206,25 +206,155 @@ function connectedStore(signal) {
   check(cloud.account && cloud.identity, '请先登录 Microsoft 个人账号');
   return graphStore(cloud.identity, cloud.account, signal);
 }
-function showIssues(issues) {
-  $('cloudIssues').replaceChildren();
-  for (const { table, choices, fingerprint } of issues) {
-    const box = el('details');
-    box.open = true;
-    box.append(el('summary', '版本冲突 · ' + table));
-    choices.forEach((choice, i) => {
-      const pre = el('pre', choice ? stringify(choice) : '已删除');
-      box.append(
-        pre,
-        action('采用版本 ' + (i + 1), async () => {
-          if (!confirm('确认采用此版本并同步到其他设备？')) return;
-          cloud.decisions.set(fingerprint, i);
-          await syncNow();
-        }),
-      );
-    });
-    $('cloudIssues').append(box);
+// Keep the settings page lightweight even when a fresh import conflicts
+// across hundreds of pages. Materialize version text only on expansion.
+let pendingCloudIssues = [],
+  conflictPage = 0;
+function renderCloudIssues() {
+  const root = $('cloudIssues');
+  root.replaceChildren();
+  root.hidden = !pendingCloudIssues.length;
+  if (root.hidden) return;
+  const pageSize = 10,
+    start = conflictPage * pageSize;
+  const issues = pendingCloudIssues;
+  root.append(el('p', '冲突 ' + issues.length + ' 条 · 每次显示最多 10 条'));
+  const canBatch = issues.filter(
+    (issue) =>
+      ['textbooks', 'files'].includes(issue.table) &&
+      issue.choices.length === 2 &&
+      issue.localChoice >= 0 &&
+      issue.remoteChoices.length === 1 &&
+      issue.localChoice !== issue.remoteChoices[0] &&
+      issue.choices.every(Boolean),
+  );
+  if (canBatch.length) {
+    const control = el('select');
+    control.setAttribute('aria-label', '批量处理教材范围');
+    const byBook = new Map();
+    for (const issue of canBatch) {
+      const row = issue.choices[issue.localChoice];
+      const id =
+        row.courseId ||
+        (issue.table === 'textbooks'
+          ? row.id
+          : state.books.find(
+              (b) => !b.courseId && issue.id.includes('pdf:' + b.id + ':'),
+            )?.id) ||
+        '';
+      if (!byBook.has(id)) byBook.set(id, []);
+      byBook.get(id).push(issue);
+    }
+    const labels = Object.fromEntries(
+      [...byBook.keys()].map((id) => [
+        id,
+        state.books.find((b) => b.id === id)?.name || '未标注教材的条目',
+      ]),
+    );
+    options(control, labels);
+    const bar = el('div', null, 'actions');
+    function renderActions() {
+      const selection = byBook.get(control.value) || [];
+      const choose = (local) =>
+        action(
+          selection.length + ' 条 · ' + (local ? '保留本机' : '采用云端'),
+          async () => {
+            if (cloud.controller) return notify('请等待本次同步结束');
+            if (
+              !confirm(
+                '对「' +
+                  control.selectedOptions[0].textContent +
+                  '」的 ' +
+                  selection.length +
+                  ' 条冲突统一' +
+                  (local ? '保留本机' : '采用云端') +
+                  '版本？',
+              )
+            )
+              return;
+            for (const issue of selection)
+              cloud.decisions.set(
+                issue.fingerprint,
+                local ? issue.localChoice : issue.remoteChoices[0],
+              );
+            await syncNow();
+          },
+        );
+      bar.replaceChildren(choose(true), choose(false));
+    }
+    control.addEventListener('change', renderActions);
+    root.append(control, bar);
+    renderActions();
   }
+  for (const {
+    table,
+    id,
+    choices,
+    fingerprint,
+    localChoice,
+    remoteChoices,
+  } of issues.slice(start, start + pageSize)) {
+    const box = el('details');
+    const record = choices.find(Boolean);
+    box.append(
+      el(
+        'summary',
+        '版本冲突 · ' +
+          (record?.name || record?.title || table) +
+          ' ' +
+          (record?.page ? '第 ' + record.page + ' 页' : ''),
+      ),
+    );
+    box.addEventListener('toggle', () => {
+      if (!box.open || box.children.length > 1) return;
+      choices.forEach((choice, i) => {
+        const source =
+          i === localChoice
+            ? '本机'
+            : remoteChoices?.includes(i)
+              ? '云端'
+              : '版本';
+        const label = source + ' ' + (i + 1);
+        const text = choice ? stringify(choice) : '已删除';
+        box.append(
+          el('p', label),
+          el(
+            'pre',
+            text.length > 10000
+              ? text.slice(0, 10000) + '\\n… 预览已截断'
+              : text,
+          ),
+          action('采用' + label, async () => {
+            if (!confirm('确认采用此版本并同步到其他设备？')) return;
+            cloud.decisions.set(fingerprint, i);
+            await syncNow();
+          }),
+        );
+      });
+    });
+    root.append(box);
+  }
+  const pager = el('div', null, 'actions');
+  if (start)
+    pager.append(
+      action('上一页', () => {
+        conflictPage--;
+        renderCloudIssues();
+      }),
+    );
+  if (start + pageSize < issues.length)
+    pager.append(
+      action('下一页', () => {
+        conflictPage++;
+        renderCloudIssues();
+      }),
+    );
+  root.append(pager);
+}
+function showIssues(issues) {
+  pendingCloudIssues = issues;
+  conflictPage = 0;
+  renderCloudIssues();
 }
 function queueSync(delay = 4000) {
   if (!cloud.session) return;

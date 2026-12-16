@@ -1137,3 +1137,27 @@ html {
 #materialsPanel .materialHeading {
   flex-wrap: wrap;
 }
+
+.lookupWord {
+  min-height: 0;
+  padding: 2px 1px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline dotted;
+}
+.lookupWord:hover,
+.lookupWord:focus-visible {
+  color: var(--accent);
+}
+.wordMeaning:not(:empty) {
+  display: block;
+  margin-top: 5px;
+  color: var(--accent);
+}
+#dailyBookRanges fieldset {
+  margin: 8px 0;
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+}

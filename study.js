@@ -5,7 +5,7 @@ const studentFields = {
   profile:
     'basic age grade ability schedule goals preferences rules weaknesses focus summary',
   textbooks:
-    'courseId name edition level progress progressDate progressSource notes supplement unit lesson page date text vocabulary grammar patterns goals pinned studyStatus archived',
+    'courseId name edition level progress progressDate progressSource notes supplement unit lesson page date text vocabulary grammar patterns goals pinned studyStatus archived booklet',
   learningEvents: 'eventDate period category type content courseId expires',
   lessons: 'title date text questions speaking',
 };

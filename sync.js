@@ -140,7 +140,20 @@ function planChanges(index, local, decisions = new Map()) {
           const fingerprint = encodeRecord([key, choices]);
           const choice = decisions.get(fingerprint);
           if (choice === undefined) {
-            issues.push({ table, id, choices, fingerprint });
+            const localChoice = choices.findIndex((v) => sameRecord(v, value));
+            const remoteChoices = choices
+              .map((v, i) =>
+                heads.some((head) => sameRecord(v, head.value)) ? i : -1,
+              )
+              .filter((i) => i >= 0);
+            issues.push({
+              table,
+              id,
+              choices,
+              fingerprint,
+              localChoice,
+              remoteChoices,
+            });
             continue;
           }
           winner = choices[choice];
@@ -371,12 +384,17 @@ async function syncRecords(store, session, options, signal, decisions) {
           } else if (table === 'files') {
             const req = s(table).get(id);
             req.onsuccess = () => {
-              if (!req.result?.blob)
-                s(table).put({
-                  id,
-                  name: value.name,
-                  courseId: value.courseId,
-                });
+              const stored = req.result;
+              // An uploaded PDF's identifier includes its content hash.
+              // Page images can be different renders of the same page.
+              const blob = id.startsWith('pdf:') ? stored?.blob : undefined;
+              s(table).put({
+                id,
+                name: value.name,
+                courseId: value.courseId,
+                ...(value.booklet ? { booklet: true } : {}),
+                ...(blob ? { blob } : {}),
+              });
             };
           } else if (table === 'mp3') {
             const req = s(table).get(id);

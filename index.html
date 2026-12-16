@@ -276,6 +276,12 @@ Last Saturday, Emma and her father went to a little park near their home. It was
             自动分句播放会给句首和句尾留一点余量。可拖动播放器并点击「设起点」「设终点」微调。
           </p>
           <div id="alignment" role="status"></div>
+          <label
+            ><input
+              id="wordLookup"
+              type="checkbox"
+            />查中文词义（悬停或点词，首次查询使用百炼）</label
+          >
           <div id="sentences"></div>
         </section>
         <section class="panel">
@@ -338,6 +344,10 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             可直接调整开始日期和天数。点击「生成课件」才会调用模型。
           </p>
           <div id="dailyForm" class="grid"></div>
+          <details>
+            <summary>按教材指定章节和页码</summary>
+            <div id="dailyBookRanges"></div>
+          </details>
           <h2 class="voiceHeading">朗读音色</h2>
           <div id="dailyVoice" class="grid">
             <label
@@ -501,6 +511,27 @@ What would you do if you found an injured bird? | I would ask an adult for help 
           <input type="file" id="pdf" accept=".pdf" /><label
             >已保存的文件<select id="pdfChoice"></select
           ></label>
+          <details>
+            <summary>批量导入 RAZ 小册子</summary>
+            <label
+              >选择级别目录<input
+                type="file"
+                id="pdfFolder"
+                webkitdirectory
+                multiple
+            /></label>
+            <label
+              >选择多个 PDF<input
+                type="file"
+                id="pdfBatch"
+                accept=".pdf,application/pdf"
+                multiple
+            /></label>
+            <p class="muted">
+              目录导入会读取子目录里的
+              PDF。手机文件选择器若无法选文件夹，可同时选择多个 PDF。
+            </p>
+          </details>
           <details id="transferPanel">
             <summary>转移到其他教材</summary>
             <p class="muted">
@@ -530,6 +561,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             >解析范围<select id="pdfMode">
               <option value="selection">选定页面 · 最多 10 页</option>
               <option value="range">单元或章节 · 按连续页数</option>
+              <option value="auto">小册子整本 · 按 PDF 页序</option>
               <option value="whole">整本书 · 从起始页到末页</option>
             </select></label
           >
@@ -973,6 +1005,7 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             ¥35、40、45、50。按已记录用量估算，未知项未计入，不代表账单或硬限额。
           </p>
           <div id="usageList"></div>
+          <button id="moreUsage" hidden>再显示 30 条</button>
         </section>
       </article>
     </main>

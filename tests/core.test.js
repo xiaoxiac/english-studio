@@ -492,3 +492,71 @@ test('weekly training takes verified dated pages across books, samples older kno
     0,
   );
 });
+
+test('recent focus combines calendar, dated progress ranges and per-course scope', () => {
+  const state = {
+    books: [
+      {
+        id: 'A',
+        name: 'A',
+        progress: '第 57–62 页',
+        progressDate: '2026-01-07',
+      },
+      { id: 'B', name: 'B' },
+      { id: 'C', name: 'C' },
+      {
+        id: 'in-range',
+        courseId: 'A',
+        page: '58',
+        vocabulary: 'cat',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'outside',
+        courseId: 'A',
+        page: '65',
+        vocabulary: 'dog',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'chapter',
+        courseId: 'B',
+        page: '3',
+        booklet: 'Level C/Fox.pdf',
+        vocabulary: 'fox',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'excluded',
+        courseId: 'B',
+        page: '3',
+        booklet: 'Level C/Dog.pdf',
+        date: '2026-01-09',
+        vocabulary: 'dog',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'two-weeks',
+        courseId: 'C',
+        date: '2025-12-30',
+        vocabulary: 'old',
+        verificationStatus: 'parent_confirmed',
+      },
+    ],
+  };
+  assert.deepEqual(
+    { ...env.textbookPageRange('第 57–62 页') },
+    { start: 57, end: 62 },
+  );
+  const config = {
+    recentDays: 14,
+    bookRanges: [{ courseId: 'B', chapter: 'Fox', pages: '1-4' }],
+  };
+  const focus = env.trainingStudyTargets(state, config, '2026-01-10', () => 0);
+  assert.deepEqual(Array.from(focus.recent, (x) => x.id).sort(), [
+    'chapter',
+    'in-range',
+    'two-weeks',
+  ]);
+  assert.equal(focus.recent.find((x) => x.id === 'chapter').date, undefined);
+});

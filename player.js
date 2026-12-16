@@ -110,6 +110,112 @@ function btn(label, fn) {
   b.onclick = fn;
   return b;
 }
+const wordMeanings = new Map();
+let wordHoverTimer;
+onWordLookup();
+function onWordLookup() {
+  $('wordLookup').checked = false;
+  $('wordLookup').addEventListener('change', render);
+}
+function renderSentenceWords(container, text) {
+  if (!$('wordLookup').checked) {
+    container.textContent = text;
+    return;
+  }
+  const definition = document.createElement('span');
+  definition.className = 'wordMeaning';
+  definition.setAttribute('role', 'status');
+  let selected = null;
+  const lookup = async (word) => {
+    clearTimeout(wordHoverTimer);
+    selected = word;
+    const key = word.toLowerCase();
+    if (wordMeanings.has(key)) {
+      definition.textContent = word + ' · ' + wordMeanings.get(key);
+      return;
+    }
+    if (tasks.size) {
+      definition.textContent = '请等当前请求完成后再查词';
+      return;
+    }
+    definition.textContent = '正在查词…';
+    const job = newTask();
+    try {
+      const { value } = await provider.chat({
+        task: '英文查词',
+        model: settings.tutor,
+        signal: job.signal,
+        prompt:
+          '将这个英文单词或缩写解释成常用中文，最多三个义项。仅返回 JSON 对象 {"meaning":"中文词义"}。单词：' +
+          word,
+        validate: (value) => {
+          check(filled(value?.meaning), '没有收到中文词义');
+          return value.meaning.slice(0, 150);
+        },
+      });
+      wordMeanings.set(key, value);
+      if (selected === word) definition.textContent = word + ' · ' + value;
+    } catch (error) {
+      if (selected === word)
+        definition.textContent = safeMessage(error.message);
+    } finally {
+      job.finish();
+    }
+  };
+  for (const token of text.split(/([a-z]+(?:[’'-][a-z]+)*)/gi)) {
+    if (!/^[a-z]/i.test(token)) {
+      container.append(token);
+      continue;
+    }
+    const button = btn(token, () => lookup(token));
+    button.className = 'lookupWord';
+    button.addEventListener('pointerenter', (event) => {
+      if (event.pointerType === 'mouse')
+        wordHoverTimer = setTimeout(() => lookup(token), 550);
+    });
+    button.addEventListener('pointerleave', () => clearTimeout(wordHoverTimer));
+    container.append(button);
+  }
+  container.append(definition);
+}
+let segmentRow = null;
+function updateSegmentControls() {
+  for (const button of $('sentences').querySelectorAll(
+    '[data-pause-sentence]',
+  )) {
+    const active =
+      segmentRow === Number(button.dataset.pauseSentence) &&
+      ['segment', 'gap', 'paused-segment'].includes(mode);
+    button.disabled = !active;
+    button.textContent =
+      active &&
+      (mode === 'paused-segment' || (mode === 'segment' && audio.paused))
+        ? '继续'
+        : '暂停';
+  }
+}
+function toggleSegment(row) {
+  if (row !== segmentRow) return;
+  if (mode === 'paused-segment' || (mode === 'segment' && audio.paused)) {
+    mode = 'segment';
+    playing();
+  } else if (mode === 'segment' || mode === 'gap') {
+    clearTimeout(timer);
+    generation++;
+    if (mode === 'gap') audio.currentTime = segment.start;
+    mode = 'paused-segment';
+    audio.pause();
+  }
+  updateSegmentControls();
+}
+audio.addEventListener('play', () => {
+  if (mode === 'paused-segment' && !audio.paused) {
+    mode = 'segment';
+    playing();
+  }
+  updateSegmentControls();
+});
+audio.addEventListener('pause', updateSegmentControls);
 function render() {
   for (const id of ['lesson', 'raw', 'versions'])
     $(id).hidden = $('hide').checked;
@@ -121,7 +227,8 @@ function render() {
     n.textContent = String(i + 1).padStart(2, '0');
     let content = document.createElement('div'),
       t = document.createElement('div');
-    t.textContent = $('hide').checked ? 'Sentence ' + (i + 1) : r.text;
+    if ($('hide').checked) t.textContent = 'Sentence ' + (i + 1);
+    else renderSentenceWords(t, r.text);
     let times = document.createElement('div');
     times.className = 'time';
     times.textContent =
@@ -131,8 +238,12 @@ function render() {
       ' s';
     let c = document.createElement('div');
     c.className = 'controls';
+    const pause = btn('暂停', () => toggleSegment(i));
+    pause.dataset.pauseSentence = String(i);
     c.append(
       btn('▶ 播放', () => playSegment(i)),
+      pause,
+      btn('从头开始', () => playSegment(i)),
       btn('设起点', () => mark(i, 'start')),
       btn('设终点', () => mark(i, 'end')),
     );
@@ -140,6 +251,7 @@ function render() {
     d.append(n, content);
     $('sentences').append(d);
   });
+  updateSegmentControls();
 }
 function mark(i, k) {
   if (!source || !Number.isFinite(audio.duration)) {
@@ -182,7 +294,9 @@ function stop() {
   clearTimeout(timer);
   mode = 'idle';
   segment = null;
+  segmentRow = null;
   audio.pause();
+  updateSegmentControls();
   preview.pause();
   questionAudio.pause();
 }
@@ -263,6 +377,7 @@ function playSegment(i, referenceLast) {
   }
   stop();
   mode = 'segment';
+  segmentRow = i;
   segment = {
     start: sentencePlaybackStart(i),
     end: sentencePlaybackEnd(last, audio.duration),
@@ -276,9 +391,11 @@ function finishSegment() {
   audio.pause();
   if (--remain <= 0) {
     mode = 'idle';
+    updateSegmentControls();
     return;
   }
   mode = 'gap';
+  updateSegmentControls();
   let token = generation;
   timer = setTimeout(() => {
     if (token !== generation) return;

@@ -182,6 +182,8 @@ on('transferPdf', async () => {
     'transferTarget',
     'pdfChoice',
     'pdf',
+    'pdfFolder',
+    'pdfBatch',
     'saveBook',
     'saveMaterial',
     'parsePage',
@@ -348,7 +350,15 @@ async function jobListUI() {
         async () => {
           check(!tasks.size, '请先结束当前任务');
           view('daily');
-          fill('dailyForm', c);
+          fill('dailyForm', { ...c, recentDays: c.recentDays || '7' });
+          for (const item of $('dailyBookRanges').children) {
+            const scope = c.bookRanges?.find(
+              (range) => range.courseId === item.dataset.courseId,
+            );
+            const [chapter, pages] = item.querySelectorAll('input');
+            chapter.value = scope?.chapter || '';
+            pages.value = scope?.pages || '';
+          }
           await restoreVoices(c);
           showPlan();
           notify('请核对配置，点击生成后选择继续。不会自动调用模型。');
@@ -413,6 +423,8 @@ async function withBookLock(work) {
         'saveBook',
         'pdfChoice',
         'pdf',
+        'pdfFolder',
+        'pdfBatch',
         'transferPdf',
         'deletePdf',
         'showPage',
@@ -557,9 +569,13 @@ async function planPdf(pdfId, mode) {
   const courseId = course();
   const old = await get('syncLocal', pdfKey(pdfId));
   const doc = await pdfDocument();
+  const auto = mode === 'new' && $('pdfMode').value === 'auto';
   const { start, printed, count } =
-    mode === 'new' ? values('pages') : { start: 1, printed: 1, count: 1 };
-  const end = $('pdfMode').value === 'whole' ? doc.numPages : start + count - 1;
+    mode === 'new' && !auto
+      ? values('pages')
+      : { start: 1, printed: 1, count: 1 };
+  const end =
+    auto || $('pdfMode').value === 'whole' ? doc.numPages : start + count - 1;
   let j;
   if (mode === 'new') {
     check(
@@ -587,6 +603,13 @@ async function planPdf(pdfId, mode) {
       pages,
       start,
       printed,
+      ...(auto
+        ? {
+            booklet:
+              documentFile?.name ||
+              $('pdfChoice').selectedOptions[0]?.textContent,
+          }
+        : {}),
       model: settings.vision,
       done: 0,
       skipped: 0,
@@ -649,14 +672,15 @@ async function planPdf(pdfId, mode) {
     cost == null ||
     cost * work.length + sumCost(books) > settings.bookBudget ||
     cost * work.length + total > settings.budget;
-  const mapping =
-    'PDF 第 ' +
-    j.start +
-    ' 页对应教材第 ' +
-    j.printed +
-    ' 页，至 PDF 第 ' +
-    j.pages.at(-1) +
-    ' 页。';
+  const mapping = j.booklet
+    ? '按小册子 PDF 第 1 页起顺序编号，至第 ' + j.pages.at(-1) + ' 页。'
+    : 'PDF 第 ' +
+      j.start +
+      ' 页对应教材第 ' +
+      j.printed +
+      ' 页，至 PDF 第 ' +
+      j.pages.at(-1) +
+      ' 页。';
   check(
     confirm(
       [
@@ -713,6 +737,8 @@ async function pdfJob(mode, signal) {
       pdfPause = false;
       const controls = [
         'pdf',
+        'pdfFolder',
+        'pdfBatch',
         'bookId',
         'pdfChoice',
         'transferPdf',
@@ -903,7 +929,7 @@ function duplicateMaterialGroups(books, courseId) {
   }
   for (const row of rows) {
     const page = printedPage(row.page);
-    if (page) add(byPage, page, row);
+    if (page && !row.booklet) add(byPage, page, row);
     // Prefer the text embedded in a PDF. For scanned or manually imported
     // pages fall back to the extracted lesson text.
     for (const field of ['extractedText', 'text']) {

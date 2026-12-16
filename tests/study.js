@@ -595,6 +595,58 @@ try {
     ).map(({ pages, matched, items }) => [pages, matched, items.length]);
   });
   assert.deepEqual(offset, [[[85, 93], false, 2]]);
+  await other.evaluate(() => {
+    const issues = Array.from({ length: 295 }, (_, i) => ({
+      table: 'textbooks',
+      id: 'mock-' + i,
+      choices: [
+        { name: 'Local Page ' + i, text: 'A'.repeat(15000) },
+        { name: 'Cloud Page ' + i, text: 'B'.repeat(15000) },
+      ],
+      fingerprint: String(i),
+      localChoice: 0,
+      remoteChoices: [1],
+    }));
+    showIssues(issues);
+    view('options');
+  });
+  assert.equal(await other.locator('#cloudIssues details').count(), 10);
+  assert.equal(await other.locator('#cloudIssues pre').count(), 0);
+  await other.locator('#cloudIssues details summary').first().click();
+  await other.waitForFunction(
+    () => $('cloudIssues').querySelectorAll('pre').length === 2,
+  );
+  await other.evaluate(() => showIssues([]));
+  await other.click('nav [data-view="books"]');
+  const imports = await other.evaluate(async () => {
+    const pdfs = [
+      new File([new Uint8Array([0x25, 1, 2])], 'one.pdf', {
+        type: 'application/pdf',
+      }),
+      new File([new Uint8Array([0x25, 1, 3])], 'two.pdf', {
+        type: 'application/pdf',
+      }),
+    ];
+    await importBookPdfs(pdfs, true);
+    const choice = $('pdfChoice').value;
+    const originalPdfDocument = pdfDocument;
+    try {
+      pdfDocument = async () => ({ numPages: 3 });
+      const plan = await planPdf(choice, 'new');
+      return [
+        plan.j.start,
+        plan.j.printed,
+        plan.work,
+        plan.j.booklet,
+        [...$('pdfChoice').options].filter((x) => x.dataset.booklet === 'yes')
+          .length,
+        $('pages').hidden,
+      ];
+    } finally {
+      pdfDocument = originalPdfDocument;
+    }
+  });
+  assert.deepEqual(imports, [1, 1, [1, 2, 3], 'two.pdf', 2, true]);
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

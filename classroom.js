@@ -20,7 +20,7 @@ function setupClassroom() {
     name: '教材名称',
     edition: '版本 / 分册',
     level: '级别',
-    progress: '当前进度（印刷页码）',
+    progress: '当前进度（如 57–62）',
     notes: ['历史资料、跳页与书目', 'area'],
     supplement: ['仅作补充资源', 'checkbox'],
   });
@@ -72,6 +72,11 @@ function setupClassroom() {
       (k) => $('pages-' + k).valueAsNumber,
     );
     const range = (n) => (count === 1 ? n : n + '–' + (n + count - 1));
+    if ($('pdfMode').value === 'auto') {
+      $('pageRange').textContent =
+        '整本小册子按 PDF 自身页序解析，从第 1 页开始。';
+      return;
+    }
     if ($('pdfMode').value === 'whole') {
       $('pageRange').textContent =
         '从 PDF 第 ' +
@@ -94,7 +99,9 @@ function setupClassroom() {
   on(
     'pdfMode',
     () => {
-      const whole = $('pdfMode').value === 'whole';
+      const auto = $('pdfMode').value === 'auto';
+      const whole = auto || $('pdfMode').value === 'whole';
+      $('pages').hidden = auto;
       const count = $('pages-count');
       count.parentElement.hidden = whole;
       count.max = $('pdfMode').value === 'selection' ? 10 : 9999;
@@ -195,7 +202,7 @@ function showCourseNote() {
   const book = state.books?.find((b) => b.id === $('recordCourse').value);
   $('courseNote').textContent = book
     ? '当前进度 · ' +
-      (book.progress && !printedPage(book.progress)
+      (book.progress && !textbookPageRange(book.progress)
         ? '原记录待核对'
         : book.progress || '未填写') +
       '。仅在老师转写原话与本节页码一致时自动更新，有疑问时请核对。'
@@ -211,9 +218,9 @@ function showBookHistory(book) {
       );
     last = old.progress;
   }
-  const legacy = book?.progress && !printedPage(book.progress);
+  const legacy = book?.progress && !textbookPageRange(book.progress);
   const field = $('bookForm-progress');
-  field.placeholder = legacy ? '待核对 · 留空保留原进度' : '例如 第 62 页';
+  field.placeholder = legacy ? '待核对 · 留空保留原进度' : '例如 57–62';
   if (legacy) field.value = '';
   if (legacy) {
     past.unshift(el('p', '原进度（尚未整理） · ' + book.progress));
@@ -366,7 +373,7 @@ function reviewProgress(event, reason = '') {
     check(selected && page, '请选择教材并填写印刷页码');
     if (
       (event.eventDate < selected.progressDate ||
-        page < printedPage(selected.progress)) &&
+        page < textbookPageRange(selected.progress)?.end) &&
       !confirm('这可能把进度退回到较早的课堂或页码，仍要更新吗？')
     )
       return;
@@ -425,13 +432,25 @@ async function selectBook() {
   showBookHistory(selected);
   if (!$('materialEditor').open) clearMaterial();
   renderMaterials();
-  const files = await transact('files', 'readonly', (s) =>
-    s('files').getAllKeys(),
-  );
-  const choices = {};
-  for (const k of files.filter((v) => v.startsWith('pdf:' + id + ':')))
-    choices[k] = (await get('files', k)).name;
+  const choices = {},
+    booklets = new Set();
+  await transact('files', 'readonly', (s) => {
+    const request = s('files').openCursor(false);
+    request.onsuccess = () => {
+      const row = request.result;
+      if (!row) return;
+      if (row.key.startsWith('pdf:' + id + ':')) {
+        choices[row.key] = row.value.name;
+        if (row.value.booklet) booklets.add(row.key);
+      }
+      row.continue();
+    };
+  });
+  if ($('bookId').value !== id) return;
   options($('pdfChoice'), choices);
+  for (const option of $('pdfChoice').options)
+    option.dataset.booklet = booklets.has(option.value) ? 'yes' : '';
+  selectPdfMode();
   await pdfStatus();
   $('canvas').hidden = true;
   $('extracted').textContent = '';
@@ -519,14 +538,16 @@ on('saveBook', async () => {
       ),
       '未修改',
     );
-  if (!book.progress && old?.progress && !printedPage(old.progress))
+  if (!book.progress && old?.progress && !textbookPageRange(old.progress))
     book.progress = old.progress;
   if (book.progress !== old?.progress && book.progress) {
-    check(
-      printedPage(book.progress),
-      '请只填当前教材印刷页码，例如 62，跳页或历史说明请放入历史资料',
-    );
-    book.progress = '第 ' + printedPage(book.progress) + ' 页';
+    const range = textbookPageRange(book.progress);
+    check(range, '请填写印刷页码或连续范围，例如 62 或 57–62');
+    book.progress =
+      '第 ' +
+      range.start +
+      (range.end > range.start ? '–' + range.end : '') +
+      ' 页';
   }
   const row = versioned(old, {
     ...old,
@@ -659,7 +680,9 @@ function renderMaterials() {
   const verified = pages.filter(
     (b) => b.verificationStatus === 'parent_confirmed',
   );
-  const page = printedPage(state.books.find((b) => b.id === id)?.progress);
+  const page = textbookPageRange(
+    state.books.find((b) => b.id === id)?.progress,
+  )?.end;
   $('materialSummary').textContent = id
     ? '已核实 ' +
       verified.length +
@@ -715,7 +738,9 @@ function renderMaterials() {
       const summary = el('summary');
       const heading = el('span', null, 'pageTitle');
       heading.append(el('b', b.name || '教材摘录'));
-      const parts = [b.unit, b.lesson].filter(Boolean);
+      const parts = [b.booklet?.split('/').at(-1), b.unit, b.lesson].filter(
+        Boolean,
+      );
       if (parts.length) heading.append(el('small', parts.join(' · '), 'muted'));
       summary.append(
         el(
@@ -785,22 +810,66 @@ function renderMaterials() {
 }
 on('materialFilter', renderMaterials, 'change');
 on('bookSearch', renderMaterials, 'input');
-on(
-  'pdf',
-  async () => {
-    const courseId = course(),
-      file = $('pdf').files[0];
-    if (!file) return;
-    const id =
-      'pdf:' + courseId + ':' + (await digest(await file.arrayBuffer()));
-    await put('files', { id, courseId, name: file.name, blob: file });
-    await selectBook();
-    $('pdfChoice').value = id;
-    await pdfStatus();
-    notify('已保存 PDF，请选择页面');
-  },
-  'change',
-);
+async function importBookPdfs(files, folder = false) {
+  const courseId = course();
+  const pdfs = files.filter((file) => /\.pdf$/i.test(file.name));
+  check(pdfs.length, '没有找到 PDF 文件');
+  check(!pdfRunning && !cloud.bookDirty, '请先暂停解析并保存教材编辑');
+  await run(async (signal) => {
+    let last = '',
+      count = 0;
+    try {
+      for (const file of pdfs) {
+        signal.throwIfAborted();
+        check($('bookId').value === courseId, '已切换教材，导入已停止');
+        $('progress').textContent =
+          '导入 PDF ' + (count + 1) + ' / ' + pdfs.length;
+        const name = folder ? file.webkitRelativePath || file.name : file.name;
+        last =
+          'pdf:' + courseId + ':' + (await digest(await file.arrayBuffer()));
+        await changeRecord('files', last, (existing) => ({
+          ...existing,
+          id: last,
+          courseId,
+          name: existing?.name || name,
+          blob: file,
+          ...(folder ? { booklet: true } : {}),
+        }));
+        count++;
+      }
+    } finally {
+      if (localKeys && $('bookId').value === courseId) {
+        await selectBook();
+        if (last) $('pdfChoice').value = last;
+        if (folder) {
+          $('pdfMode').value = 'auto';
+          $('pdfMode').dispatchEvent(new Event('change'));
+        }
+        await pdfStatus();
+      }
+    }
+    notify('已保存 ' + count + ' 个 PDF');
+  });
+}
+for (const id of ['pdf', 'pdfFolder', 'pdfBatch']) {
+  on(
+    id,
+    async () => {
+      const input = $(id),
+        files = [...input.files];
+      input.value = '';
+      if (files.length) await importBookPdfs(files, id !== 'pdf');
+    },
+    'change',
+  );
+}
+function selectPdfMode() {
+  const booklet = $('pdfChoice').selectedOptions[0]?.dataset.booklet === 'yes';
+  if (!booklet && $('pdfMode').value !== 'auto') return;
+  $('pdfMode').value = booklet ? 'auto' : 'selection';
+  $('pdfMode').dispatchEvent(new Event('change'));
+}
+on('pdfChoice', selectPdfMode, 'change');
 async function pdfDocument() {
   const id = $('pdfChoice').value;
   check(id, '请选择 PDF');
@@ -817,7 +886,7 @@ async function pdfDocument() {
       data: await f.blob.arrayBuffer(),
       isEvalSupported: false,
     }).promise;
-    documentFile = { id, doc };
+    documentFile = { id, doc, name: f.name };
   }
   return documentFile.doc;
 }
@@ -847,7 +916,7 @@ async function renderPage(n) {
 }
 on('showPage', () => renderPage(values('pages').start));
 async function extractPage(
-  { pdfId, courseId, model },
+  { pdfId, courseId, model, booklet },
   pdfPage,
   page,
   { text, image },
@@ -875,6 +944,7 @@ async function extractPage(
     pdfId,
     pdfPage,
     imageId,
+    ...(booklet ? { booklet } : {}),
     page: String(page),
     name: value.name || 'PDF ' + pdfPage,
     source: 'PDF · AI 提取',
