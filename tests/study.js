@@ -707,6 +707,7 @@ try {
           date: today(),
           verificationStatus: 'parent_confirmed',
           vocabulary: 'read',
+          grammar: 'simple past',
         });
       }
       s('textbooks').put({
@@ -719,6 +720,20 @@ try {
         verificationStatus: 'parent_confirmed',
         vocabulary: 'learn',
       });
+    });
+    await put('textbooks', {
+      id: 'alpha-old',
+      courseId: 'alpha',
+      name: 'Older reference',
+      page: '30',
+      date: shift(today(), -24),
+      verificationStatus: 'parent_confirmed',
+      vocabulary: 'library',
+    });
+    const profile = await get('profile', 'student');
+    await put('profile', {
+      ...profile,
+      review: [{ word: 'compare', status: 'review' }],
     });
     await refresh();
     view('daily');
@@ -733,6 +748,21 @@ try {
   );
   const recent = await other.locator('#contextSize ul').last().innerText();
   assert.match(recent, /Sample Reader Book 2 · 教材印刷页 3/);
+  const language = other.locator('#contextSize .contextLanguage');
+  const recentFocus = language
+    .locator('dt')
+    .filter({ hasText: '近期及指定范围' })
+    .locator('xpath=following-sibling::dd[1]');
+  assert.deepEqual(
+    (await recentFocus.innerText()).replace('词汇 · ', '').split('、').sort(),
+    ['learn', 'read'],
+  );
+  assert.match(await language.innerText(), /语法与句型 · simple past/);
+  assert.match(await language.innerText(), /本次抽到的旧知\s+词汇 · library/);
+  assert.match(await language.innerText(), /薄弱点与待复习词\s+词汇 · compare/);
+  await other.fill('#dailyForm-focus', 'because');
+  await other.click('#previewContext');
+  assert.match(await language.innerText(), /手填重点 · because/);
   assert.deepEqual(errors, []);
   console.log(
     'PASS timeline, review, summary, fresh PRF downloads, transcript opt-in, checksum, independent new-family restore',

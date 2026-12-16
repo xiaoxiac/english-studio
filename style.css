@@ -1167,3 +1167,15 @@ html {
   padding-inline-start: 1.4em;
   overflow-wrap: anywhere;
 }
+
+.contextLanguage dl {
+  margin: 8px 0;
+}
+.contextLanguage dt {
+  margin-top: 8px;
+  font-weight: 600;
+}
+.contextLanguage dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}

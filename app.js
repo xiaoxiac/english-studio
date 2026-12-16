@@ -1020,6 +1020,72 @@ function previewMaterialPages(rows) {
   if (!groups.size) list.append(el('li', '无'));
   return list;
 }
+function previewLanguageTargets(ctx) {
+  const section = el('div', null, 'contextLanguage');
+  section.append(
+    el('strong', '词汇、语法与句型候选'),
+    el(
+      'p',
+      '这些是本次预览发给模型的候选。生成后可在课件的「目标词汇」「目标语法」查看实际采用的内容。旧知在生成时可能重新抽样。',
+      'muted',
+    ),
+  );
+  if (ctx.config.focus)
+    section.append(el('p', '手填重点 · ' + ctx.config.focus));
+  const list = el('dl');
+  const unique = (items) => {
+    const seen = new Set();
+    return items
+      .map((item) => item.trim())
+      .filter((item) => {
+        const key = item.toLowerCase();
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  };
+  const buckets = [
+    ['近期及指定范围', ctx.studyTargets.recent, []],
+    ['本次抽到的旧知', ctx.studyTargets.review, []],
+    [
+      '薄弱点与待复习词',
+      ctx.studyTargets.weak,
+      ctx.student.review.map((item) => item.word),
+    ],
+    ['教材参考页', ctx.material, []],
+  ];
+  for (const [title, rows, reviewWords] of buckets) {
+    const vocabulary = unique([
+      ...rows.flatMap((row) =>
+        String(row.vocabulary || '').split(/[\n,，、;；]+/),
+      ),
+      ...reviewWords,
+    ]);
+    const grammar = unique(
+      rows.flatMap((row) =>
+        [row.grammar, row.patterns].flatMap((value) =>
+          String(value || '').split(/\n+/),
+        ),
+      ),
+    );
+    if (!vocabulary.length && !grammar.length) continue;
+    list.append(el('dt', title));
+    if (vocabulary.length)
+      list.append(el('dd', '词汇 · ' + vocabulary.join('、')));
+    if (grammar.length)
+      list.append(el('dd', '语法与句型 · ' + grammar.join(' / ')));
+  }
+  section.append(
+    list.children.length
+      ? list
+      : el(
+          'p',
+          '这次没有现成的词汇或语法候选。模型仍可参考已有资料。',
+          'muted',
+        ),
+  );
+  return section;
+}
 function previewContext() {
   const ctx = trainingContext(
     state,
@@ -1061,6 +1127,7 @@ function previewContext() {
         ' 条',
     ),
     previewMaterialPages(ctx.studyTargets.recent),
+    previewLanguageTargets(ctx),
   );
   return ctx;
 }
