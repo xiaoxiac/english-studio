@@ -84,9 +84,14 @@ try {
       .evaluateAll((ds) => ds.map((d) => d.dataset.month)),
     ['2026-12', '日期不详'],
   );
-  await page.click('#words button:last-child');
+  assert.equal(await page.locator('#words input[type=date]').count(), 0);
+  await page.getByRole('button', { name: '添加复习项' }).click();
+  await page
+    .getByRole('textbox', { name: '复习词汇或知识点' })
+    .last()
+    .fill('listen');
   await page.click('#saveProfile');
-  await wait(() => state.profile.review[0].step === 1);
+  await wait(() => state.profile.review.some((w) => w.word === 'listen'));
   await page.selectOption('#periodType', '年');
   await page.fill('#periodEnd', '2026-12-14');
   await page.evaluate(() => {
@@ -706,8 +711,9 @@ try {
           page: '3',
           date: today(),
           verificationStatus: 'parent_confirmed',
-          vocabulary: 'read',
-          grammar: 'simple past',
+          vocabulary:
+            'KEY VOCABULARY 关键词汇、TIME EXPRESSIONS 时间表达法\nread',
+          grammar: 'GRAMMAR FOCUS 语法重点：simple past',
         });
       }
       s('textbooks').put({
@@ -749,6 +755,11 @@ try {
   const recent = await other.locator('#contextSize ul').last().innerText();
   assert.match(recent, /Sample Reader Book 2 · 教材印刷页 3/);
   const language = other.locator('#contextSize .contextLanguage');
+  assert.equal(await language.isVisible(), true);
+  assert.equal(await other.locator('#prompt').isVisible(), false);
+  await other.click('#promptDetails summary');
+  assert.match(await other.locator('#prompt').inputValue(), /你是儿童英语教师/);
+  assert.equal(await other.locator('#prompt').isVisible(), true);
   const recentFocus = language
     .locator('dt')
     .filter({ hasText: '近期及指定范围' })
@@ -758,6 +769,10 @@ try {
     ['learn', 'read'],
   );
   assert.match(await language.innerText(), /语法与句型 · simple past/);
+  assert.doesNotMatch(
+    await language.innerText(),
+    /KEY VOCABULARY|TIME EXPRESSIONS|GRAMMAR FOCUS/,
+  );
   assert.match(await language.innerText(), /本次抽到的旧知\s+词汇 · library/);
   assert.match(await language.innerText(), /薄弱点与待复习词\s+词汇 · compare/);
   await other.fill('#dailyForm-focus', 'because');

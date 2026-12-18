@@ -51,13 +51,10 @@ function rotateVoices(voices, days, accentOf, avoidFirst) {
 function trainingContext(state, config, index = 0, batchId) {
   const plan = trainingPlan(config.date, config.days);
   const dayIndex = Math.floor(index / config.articles);
-  const ctx = buildContext(state, { ...config, date: plan[dayIndex].date });
-  ctx.studyTargets = trainingStudyTargets(
-    state,
-    config,
-    plan[dayIndex].date,
-    Math.random,
-  );
+  const date = plan[dayIndex].date;
+  const studyTargets = trainingStudyTargets(state, config, date, Math.random);
+  const ctx = buildContext(state, { ...config, date }, studyTargets);
+  ctx.studyTargets = studyTargets;
   if (plan.length * config.articles === 1) return ctx;
   const earlier = batchId
     ? state.lessons
@@ -616,6 +613,40 @@ function uniqueFeedback(rows, limit) {
 const recentFirst = (a, b) =>
   (b.eventDate || b.date || '').localeCompare(a.eventDate || a.date || '') ||
   String(b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt);
+// Keep the source text for reference. Exclude section labels from teaching targets.
+const textbookHeading =
+  /^(?:(?:key\s+)?vocabulary(?:\s+list)?|word\s+list|time\s+expressions|(?:key\s+)?grammar(?:\s+focus)?|(?:key\s+)?sentence\s+patterns|language\s+focus|keywords|关键词汇|词汇表|生词表|词汇|时间表达法|语法重点|重点语法|语法|重点句型|句型)$/iu;
+function isTextbookHeading(value) {
+  const label = value.trim();
+  return (
+    textbookHeading.test(label) ||
+    textbookHeading.test(
+      label.replace(/[\s/（(]*[\p{Script=Han}]+[）)]*$/u, ''),
+    )
+  );
+}
+function teachingTerms(value) {
+  return String(value || '')
+    .split(/([\n、，,;；]+)/)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const colon = part.search(/[:：]/);
+      const label = colon < 0 ? part : part.slice(0, colon);
+      if (!isTextbookHeading(label)) return part;
+      return colon < 0 ? '' : part.slice(colon + 1).trim();
+    })
+    .join('')
+    .replace(/^[\s、，,;；]+|[\s、，,;；]+$/g, '')
+    .replace(/([\n、，,;；])(?:\s*[\n、，,;；])+/g, '$1');
+}
+function materialTerms(row) {
+  return Object.fromEntries(
+    ['vocabulary', 'grammar', 'patterns'].map((field) => [
+      field,
+      teachingTerms(row[field]),
+    ]),
+  );
+}
 function trainingStudyTargets(state, config, date, random) {
   const cutoff = date > today() ? today() : date;
   const since = shift(cutoff, -(Number(config.recentDays) || 7) + 1);
@@ -626,10 +657,7 @@ function trainingStudyTargets(state, config, date, random) {
   );
   const reviewed = new Set(
     (state.profile?.review || [])
-      .filter(
-        (w) =>
-          w.status !== 'mastered' && (!w.nextReview || w.nextReview <= cutoff),
-      )
+      .filter((w) => w.status !== 'mastered')
       .map((w) => w.word.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -643,35 +671,42 @@ function trainingStudyTargets(state, config, date, random) {
       !book ||
       b.verificationStatus !== 'parent_confirmed' ||
       b.studyStatus === 'unlearned' ||
-      ![b.vocabulary, b.grammar, b.patterns].some(filled)
+      b.date > cutoff
     )
       continue;
-    if (b.date && b.date > cutoff) continue;
+    const content = materialTerms(b);
+    if (!Object.values(content).some(filled)) continue;
     const scope = explicit.get(b.courseId);
-    const progress = textbookPageRange(book.progress);
     const assigned = scope && matchesStudyScope(b, scope);
-    const inRecentProgress =
+    const progress = textbookPageRange(book.progress);
+    const inProgress =
+      !b.date &&
+      !b.booklet &&
       progress &&
-      progress.start !== progress.end &&
-      book.progressDate >= since &&
-      book.progressDate <= cutoff &&
+      (!book.progressDate || book.progressDate <= cutoff) &&
       pageInRange(b, progress);
-    const recentDate = assigned
-      ? cutoff
-      : inRecentProgress
-        ? book.progressDate
-        : b.date;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(recentDate || ''))
-      learned.push({
-        ...b,
-        recentDate,
-        selected: !scope || assigned,
-        evidence: assigned
-          ? '生成时指定范围'
-          : inRecentProgress
-            ? '教材进度范围'
-            : '学习日期',
-      });
+    const learningDate = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : '';
+    const priority = scope
+      ? assigned
+        ? 0
+        : null
+      : learningDate
+        ? learningDate >= since
+          ? 1
+          : null
+        : inProgress
+          ? 2
+          : null;
+    const evidence =
+      priority === 0
+        ? '生成时指定范围'
+        : priority === 2
+          ? '当前进度补充（无学习日期）'
+          : learningDate
+            ? '实际学习日期'
+            : '家长标记复习';
+    if (priority !== null || learningDate || b.studyStatus === 'review')
+      learned.push({ ...b, ...content, priority, learningDate, evidence });
   }
   const extract = (b) => ({
     id: b.id,
@@ -686,11 +721,14 @@ function trainingStudyTargets(state, config, date, random) {
     patterns: b.patterns?.slice(0, 250),
   });
   const recent = learned
-    .filter((b) => b.selected && b.recentDate >= since)
+    .filter((b) => b.priority !== null)
     .sort(
-      (a, b) => b.recentDate.localeCompare(a.recentDate) || recentFirst(a, b),
+      (a, b) =>
+        b.learningDate.localeCompare(a.learningDate) || recentFirst(a, b),
     );
-  const old = learned.filter((b) => b.recentDate < since);
+  const old = learned.filter(
+    (b) => b.priority === null && b.learningDate && b.learningDate < since,
+  );
   const weak =
     config.review === false
       ? []
@@ -710,18 +748,27 @@ function trainingStudyTargets(state, config, date, random) {
   const review = [];
   while (pool.length && review.length < 4)
     review.push(pool.splice(Math.floor(random() * pool.length), 1)[0]);
-  const recentByBook = new Map();
-  for (const row of recent) {
-    if (!recentByBook.has(row.courseId)) recentByBook.set(row.courseId, []);
-    recentByBook.get(row.courseId).push(row);
-  }
-  const group = [...recentByBook.entries()].sort(
-    ([a], [b]) => Number(b === config.courseId) - Number(a === config.courseId),
-  );
   const balanced = [];
-  for (let round = 0; round < 3; round++) {
-    for (const [, rows] of group)
-      if (rows[round] && balanced.length < 18) balanced.push(rows[round]);
+  const perBook = new Map();
+  for (const priority of [0, 1, 2]) {
+    const recentByBook = new Map();
+    for (const row of recent.filter((entry) => entry.priority === priority)) {
+      if (!recentByBook.has(row.courseId)) recentByBook.set(row.courseId, []);
+      recentByBook.get(row.courseId).push(row);
+    }
+    const group = [...recentByBook.entries()].sort(
+      ([a], [b]) =>
+        Number(b === config.courseId) - Number(a === config.courseId),
+    );
+    for (let round = 0; round < 3; round++) {
+      for (const [id, rows] of group) {
+        const used = perBook.get(id) || 0;
+        if (rows[round] && used < 3 && balanced.length < 18) {
+          balanced.push(rows[round]);
+          perBook.set(id, used + 1);
+        }
+      }
+    }
   }
   return {
     from: since,
@@ -734,6 +781,7 @@ function trainingStudyTargets(state, config, date, random) {
 function buildContext(
   { profile = {}, books = [], events = [], lessons = [] },
   config,
+  studyTargets,
 ) {
   const { date, courseId } = config;
   const { history, createdAt, updatedAt, id, verificationStatus, ...student } =
@@ -785,7 +833,7 @@ function buildContext(
     (e) => archiveDate(e) >= shift(date, -13) && !preferences.includes(e),
   );
   const unresolved = (student.review || []).filter(
-    (w) => w.status !== 'mastered' && (!w.nextReview || w.nextReview <= date),
+    (w) => w.status !== 'mastered',
   );
   const review = unresolved
     .map((w) => {
@@ -794,17 +842,32 @@ function buildContext(
           (v) => v.toLowerCase() === w.word.toLowerCase(),
         ),
       );
-      return { ...w, lastPracticed: last?.date || null };
+      return {
+        word: w.word,
+        note: w.note,
+        status: w.status,
+        lastPracticed: last?.date || null,
+      };
     })
     .sort((a, b) =>
       (a.lastPracticed || '').localeCompare(b.lastPracticed || ''),
     );
   student.review = config.review === false ? [] : review.slice(0, 24);
+  const focal = new Map(
+    (studyTargets?.recent || []).map((b, rank) => [
+      b.id,
+      { rank, evidence: b.evidence },
+    ]),
+  );
+  const targeted = new Set((studyTargets?.recent || []).map((b) => b.courseId));
   const courses = books.filter(
     (b) =>
       !b.courseId &&
       !b.archived &&
-      (!courseId ? !b.supplement : b.id === courseId),
+      (targeted.has(b.id) || (!courseId ? !b.supplement : b.id === courseId)),
+  );
+  const scopes = new Map(
+    (config.bookRanges || []).map((scope) => [scope.courseId, scope]),
   );
   const targets = [
     ...terms(config.focus || ''),
@@ -824,6 +887,11 @@ function buildContext(
     const currentPage = progressRange?.end;
     const ranked = [];
     for (const b of related.filter((b) => b.courseId === course.id)) {
+      const focus = focal.get(b.id);
+      const scope = scopes.get(course.id);
+      if (studyTargets && scope && !matchesStudyScope(b, scope)) continue;
+      if (studyTargets && courseId && course.id !== courseId && !focus)
+        continue;
       const page = printedPage(b.page);
       const delta = currentPage && page ? page - currentPage : null;
       const match = targets.some(
@@ -832,11 +900,13 @@ function buildContext(
           [b.vocabulary, b.grammar, b.text].join(' ').toLowerCase().includes(w),
       );
       const preview =
-        delta > 0 ||
+        (delta > 0 && !b.date) ||
         b.studyStatus === 'unlearned' ||
         (!currentPage && page && !b.date);
       let score;
-      if (progressRange && pageInRange(b, progressRange)) score = 0;
+      if (focus) score = focus.rank - focal.size;
+      else if (progressRange && !b.booklet && pageInRange(b, progressRange))
+        score = 0;
       else if (b.pinned) score = 1;
       else if (delta !== null && delta < 0 && delta >= -5)
         score = 2 + Math.abs(delta);
@@ -850,12 +920,15 @@ function buildContext(
       else if (delta > 0 && delta <= 2) score = 9 + delta;
       else continue;
       const { history, notes, extractedText, pdfId, imageId, ...detail } = b;
+      Object.assign(detail, materialTerms(b));
       if (b.includeImage) detail.imageId = imageId;
-      detail.use = preview
-        ? '仅预习，不能视为已学或已掌握'
-        : delta === 0
-          ? '当前页'
-          : '参考与复习，不能推定掌握';
+      detail.use = focus
+        ? focus.evidence
+        : preview
+          ? '仅预习，不能视为已学或已掌握'
+          : delta === 0
+            ? '当前页'
+            : '参考与复习，不能推定掌握';
       ranked.push({ score, detail });
     }
     for (const { detail } of ranked
@@ -976,7 +1049,7 @@ function promptFor(ctx) {
       ? '优先轮换最久未练的薄弱词，在新语境区分认读、理解、听辨、发音和主动使用。'
       : '本次不专门复习历史薄弱点。') +
     (ctx.studyTargets
-      ? '\n优先使用 studyTargets.recent 中各教材在所选时间内实际学习或明确指定的词汇、语法及句型，同一天兼顾不同教材，显式选择的重点教材优先。targetVocabulary 与 targetGrammar 填本篇实际用到的条目。studyTargets.review 是本次抽样的更早已学内容，自然融入少量。studyTargets.weak 和 student.review 中的薄弱点可安排同难度新语境与少量拓展。保留来源 ID。近期证据不足时根据已知资料出题，禁止把仅解析、仅预习、仅生成过的内容描述为已学。'
+      ? '\n训练权重依 config.mix，默认近期重点 50%、薄弱点 25%、较早已学 15%、适度拓展 10%，按可用资料灵活调整。手填 focus 列为本次重点。studyTargets.recent 已按优先级排列：先用本次指定的章节或页码，再用时间窗内有实际学习日期的条目，最后用没有日期但位于当前进度内的条目补足。优先覆盖不同教材；当前进度补充没有确切学习日期，不得描述为某天学过。studyTargets.weak 和 student.review 用于薄弱复习；studyTargets.review 是抽样的较早已学条目。近期证据不足时优先参考已核实的薄弱点、旧知及课堂与反馈，再做适龄拓展。教材参考页和预习仅为背景，表头或栏目名（如 KEY VOCABULARY、TIME EXPRESSIONS）不当作目标词汇或语法。targetVocabulary 与 targetGrammar 只填本篇实际使用的学习内容，并保留来源 ID。'
       : '') +
     (c.pronunciation ? '加入 3–5 分钟听辨、模仿、跟读练习。' : '') +
     (ctx.series

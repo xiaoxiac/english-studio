@@ -27,9 +27,7 @@ function studentRow(table, row, transcripts) {
   const strings = (values) =>
     values.filter((v) => typeof v === 'string').map(safeMessage);
   if (table === 'profile' && row.review)
-    result.review = row.review.map((w) =>
-      pick(w, 'word note status nextReview step'),
-    );
+    result.review = row.review.map((w) => pick(w, 'word note status'));
   if (table === 'lessons')
     for (const k of listKeys)
       if (Array.isArray(row[k])) result[k] = strings(row[k]);
@@ -152,7 +150,6 @@ function studentMarkdown(pack) {
     word: '词汇',
     note: '观察',
     status: '状态',
-    nextReview: '下次复习',
     vocabulary: '词汇',
     grammar: '语法',
     patterns: '句型',

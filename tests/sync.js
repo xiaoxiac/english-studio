@@ -397,6 +397,60 @@ try {
     ['RIGHT', 'RIGHT'],
   );
   console.log('PASS two-way edits, deletion markers and conflict resolution');
+  for (const [device, word] of [
+    [pc, 'computer word'],
+    [phone, 'phone word'],
+  ]) {
+    await device.locator('nav [data-view="memory"]').click();
+    await device.click('#addWord');
+    await device
+      .getByRole('textbox', { name: '复习词汇或知识点' })
+      .last()
+      .fill(word);
+  }
+  await phone.click('#saveProfile');
+  await phone.waitForFunction(
+    () => state.profile.review?.[0]?.word === 'phone word',
+  );
+  assert.equal(await phone.evaluate(() => syncFixture()), 0);
+  // Pull the phone edit while an unsaved computer draft is still open.
+  assert.equal(await pc.evaluate(() => syncFixture()), 0);
+  await pc.click('#saveProfile');
+  await pc.waitForFunction(() => state.profile.review?.length === 2);
+  assert.equal(await pc.evaluate(() => syncFixture()), 0);
+  assert.equal(await phone.evaluate(() => syncFixture()), 0);
+  assert.deepEqual(
+    await phone
+      .getByRole('textbox', { name: '复习词汇或知识点' })
+      .evaluateAll((inputs) => inputs.map((input) => input.value).sort()),
+    ['computer word', 'phone word'],
+  );
+  // Now edit the saved copy on both devices before the next sync.
+  for (const [device, note] of [
+    [phone, 'phone note'],
+    [pc, 'computer note'],
+  ]) {
+    await device.evaluate(async (value) => {
+      const profile = await get('profile', 'student');
+      const word = value.replace('note', 'word');
+      profile.review = profile.review.map((row) =>
+        row.word === word ? { ...row, note: value } : row,
+      );
+      await put('profile', profile);
+    }, note);
+  }
+  assert.equal(await phone.evaluate(() => syncFixture()), 0);
+  assert.equal(await pc.evaluate(() => syncFixture()), 0);
+  assert.equal(await phone.evaluate(() => syncFixture()), 0);
+  assert.deepEqual(
+    await phone.evaluate(() =>
+      state.profile.review.map((row) => row.note).sort(),
+    ),
+    ['computer note', 'phone note'],
+  );
+  console.log(
+    'PASS review words sync through open drafts and independent edits',
+  );
   await phone.evaluate(async () => {
     await transferPdfRecords('example', 'target', 'pdf:example:xyz', [{}]);
     await syncFixture();

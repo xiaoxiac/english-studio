@@ -12,7 +12,7 @@ const cloud = {
 let cloudTimer;
 $('cloudPanel')
   .querySelector('h2')
-  .append(el('small', ' · v8.0.12', 'muted'));
+  .append(el('small', ' · v8.0.13', 'muted'));
 function cloudStatus(text) {
   text = safeMessage(text);
   $('cloudInfo').textContent = text;
@@ -473,7 +473,10 @@ function queueSync(delay = 4000) {
     cloudStatus('离线 · 联网后同步');
     return;
   }
-  cloudTimer = setTimeout(() => syncNow(false), delay);
+  cloudTimer = setTimeout(() => {
+    cloudTimer = undefined;
+    if (!document.hidden) syncNow(false);
+  }, delay);
 }
 async function syncNow(manual = true, submitted = new Map()) {
   if (!cloud.session) {
@@ -486,6 +489,7 @@ async function syncNow(manual = true, submitted = new Map()) {
     return;
   }
   clearTimeout(cloudTimer);
+  cloudTimer = undefined;
   const controller = (cloud.controller = new AbortController());
   const signal = controller.signal;
   const activeSession = cloud.session;
@@ -526,26 +530,29 @@ async function syncNow(manual = true, submitted = new Map()) {
       }
     }
     const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
-    const summary =
-      stamp +
-      ' ↑ ' +
-      changes.length +
-      ' ↓ ' +
-      writes.length +
-      ' 冲突 ' +
-      issues.length;
-    $('cloudLog').textContent = [
-      summary,
-      ...$('cloudLog').textContent.split('\n'),
-    ]
-      .slice(0, 30)
-      .join('\n');
-    localStorage.setItem('studio.cloudLog', $('cloudLog').textContent);
+    if (manual || changes.length || writes.length || issues.length) {
+      const summary =
+        stamp +
+        ' ↑ ' +
+        changes.length +
+        ' ↓ ' +
+        writes.length +
+        ' 冲突 ' +
+        issues.length;
+      $('cloudLog').textContent = [
+        summary,
+        ...$('cloudLog').textContent.split('\n'),
+      ]
+        .slice(0, 30)
+        .join('\n');
+      localStorage.setItem('studio.cloudLog', $('cloudLog').textContent);
+    }
     cloudStatus(
       issues.length
         ? '待处理冲突 ' + issues.length + ' 条，可在设置批量选择版本'
         : '已同步 · ' + stamp,
     );
+    if (!cloudTimer && !document.hidden) queueSync(90_000);
   } catch (e) {
     if (!signal.aborted) cloudStatus(cloudMessage(e));
     if (e.message.includes('同步期间')) queueSync();

@@ -359,7 +359,7 @@ test('historical dates, ranges and unknown dates sort without rewriting labels',
   ])
     assert.equal(env.archiveDate({ period }), key);
 });
-test('whole-book retrieval and growth summaries stay bounded and respect due dates', () => {
+test('whole-book retrieval and growth summaries stay bounded with legacy review entries', () => {
   const books = [
     { id: 'ox', progress: '第 62 页' },
     ...Array.from({ length: 200 }, (_, i) => ({
@@ -402,7 +402,8 @@ test('whole-book retrieval and growth summaries stay bounded and respect due dat
   assert.ok(ctx.material.every((b) => +b.page <= 64 && +b.page !== 61));
   assert.equal(ctx.feedback.length, 1);
   assert.equal(ctx.summaries[0].content, 'growth');
-  assert.equal(ctx.student.review.length, 1);
+  assert.equal(ctx.student.review.length, 2);
+  assert.ok(ctx.student.review.every((row) => !('nextReview' in row)));
 });
 
 test('textbook extraction accepts table rows, lists, numbers and omitted fields without accepting empty output', () => {
@@ -493,17 +494,40 @@ test('weekly training takes verified dated pages across books, samples older kno
   );
 });
 
-test('recent focus combines calendar, dated progress ranges and per-course scope', () => {
+test('recent focus orders explicit ranges, actual dates and undated current progress', () => {
   const state = {
     books: [
       {
         id: 'A',
         name: 'A',
         progress: '第 57–62 页',
-        progressDate: '2026-01-07',
+        progressDate: '2025-11-07',
       },
       { id: 'B', name: 'B' },
       { id: 'C', name: 'C' },
+      { id: 'D', name: 'D', progress: '第 10 页' },
+      {
+        id: 'single-progress',
+        courseId: 'D',
+        page: '10',
+        vocabulary: 'shoe',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'dated-older-in-range',
+        courseId: 'A',
+        date: '2025-12-01',
+        page: '59',
+        vocabulary: 'rabbit',
+        verificationStatus: 'parent_confirmed',
+      },
+      {
+        id: 'headings-only',
+        courseId: 'A',
+        page: '60',
+        vocabulary: 'KEY VOCABULARY 关键词汇、TIME EXPRESSIONS 时间表达法',
+        verificationStatus: 'parent_confirmed',
+      },
       {
         id: 'in-range',
         courseId: 'A',
@@ -550,13 +574,17 @@ test('recent focus combines calendar, dated progress ranges and per-course scope
   );
   const config = {
     recentDays: 14,
+    courseId: 'A',
     bookRanges: [{ courseId: 'B', chapter: 'Fox', pages: '1-4' }],
   };
   const focus = env.trainingStudyTargets(state, config, '2026-01-10', () => 0);
-  assert.deepEqual(Array.from(focus.recent, (x) => x.id).sort(), [
-    'chapter',
-    'in-range',
-    'two-weeks',
-  ]);
+  assert.deepEqual(
+    Array.from(focus.recent, (x) => x.id),
+    ['chapter', 'two-weeks', 'in-range', 'single-progress'],
+  );
+  assert.deepEqual(
+    Array.from(focus.review, (x) => x.id),
+    ['dated-older-in-range'],
+  );
   assert.equal(focus.recent.find((x) => x.id === 'chapter').date, undefined);
 });

@@ -88,6 +88,30 @@ function integrateCommit(index, commit) {
   }
   index.retired = [...retired];
 }
+// Review words have stable identity across devices even in older profiles.
+const reviewKey = (w) => w.word.trim().toLowerCase();
+function reviewItem(w) {
+  return {
+    word: w.word.trim(),
+    status: w.status,
+    ...(w.note?.trim() ? { note: w.note.trim() } : {}),
+  };
+}
+function mergeReview(base = [], left = [], right = []) {
+  const rows = [base, left, right].map(
+    (items) => new Map(items.map((w) => [reviewKey(w), reviewItem(w)])),
+  );
+  const result = [];
+  for (const key of new Set(rows.flatMap((row) => [...row.keys()]))) {
+    const [before, a, b] = rows.map((row) => row.get(key));
+    const changedA = !sameRecord(a, before);
+    const changedB = !sameRecord(b, before);
+    if (changedA && changedB && !sameRecord(a, b)) return;
+    const entry = changedA ? a : b;
+    if (entry) result.push(entry);
+  }
+  return result;
+}
 function mergeProfile(base, a, b) {
   if (!base || !a || !b) return;
   const combined = { ...base };
@@ -97,6 +121,12 @@ function mergeProfile(base, a, b) {
     ...Object.keys(b),
   ])) {
     if (field === 'updatedAt') continue;
+    if (field === 'review') {
+      const review = mergeReview(base.review, a.review, b.review);
+      if (!review) return;
+      combined.review = review;
+      continue;
+    }
     const left = !sameRecord(base[field], a[field]),
       right = !sameRecord(base[field], b[field]);
     if (left && right && !sameRecord(a[field], b[field])) return;
@@ -133,7 +163,7 @@ function planChanges(index, local, decisions = new Map()) {
         winner = value;
       else {
         winner =
-          table === 'profile' && choices.length === 2 && dirty
+          table === 'profile' && choices.length === 2
             ? mergeProfile(base, ...choices)
             : undefined;
         if (winner === undefined) {
@@ -327,12 +357,10 @@ async function syncRecords(store, session, options, signal, decisions) {
   const local = await localRows(index, options);
   await uploadAssets(store, session, local, signal, available);
   const result = planChanges(index, local.rows, decisions);
+  // Profile drafts apply only their changed fields on save. Textbook drafts
+  // still require a stable stored record until the editor saves them.
   const editing = () =>
-    result.writes.some(
-      (w) =>
-        (w.table === 'profile' && cloud.profileDirty) ||
-        (w.table === 'textbooks' && cloud.bookDirty),
-    ) || document.querySelector('#timeline textarea,#reports textarea');
+    cloud.bookDirty && result.writes.some((w) => w.table === 'textbooks');
   check(!editing(), '有尚未保存的编辑，请保存后再次同步');
   if (result.changes.length) {
     const commit = { version: 1, changes: result.changes };

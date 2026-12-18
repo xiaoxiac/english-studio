@@ -238,10 +238,7 @@ async function refresh() {
   );
   showCourseNote();
   const pending =
-    state.profile.review?.filter(
-      (w) =>
-        w.status !== 'mastered' && (!w.nextReview || w.nextReview <= today()),
-    ) || [];
+    state.profile.review?.filter((w) => w.status !== 'mastered') || [];
   $('reviewToday').textContent = pending.length
     ? '待复习  ·  ' +
       pending
@@ -263,10 +260,17 @@ async function refresh() {
   renderEvents();
   renderMaterials();
 }
+let profileFormBase;
 function profileUI() {
   fill('student', state.profile);
   $('words').replaceChildren();
   for (const w of state.profile.review || []) addWord(w);
+  profileFormBase = {
+    ...state.profile,
+    id: 'student',
+    ...values('student'),
+  };
+  cloud.profileDirty = false;
 }
 function addWord(w = {}) {
   const row = el('div', null, 'reviewRow');
@@ -274,12 +278,15 @@ function addWord(w = {}) {
     note = el('input'),
     status = el('select');
   word.placeholder = '词汇或知识点';
-  note.placeholder = '理解、发音及运用情况';
+  note.placeholder = '备注（可选）';
+  word.setAttribute('aria-label', '复习词汇或知识点');
+  note.setAttribute('aria-label', '复习备注');
+  status.setAttribute('aria-label', '复习状态');
   word.value = w.word || '';
   note.value = w.note || '';
   options(
     status,
-    { needs_review: '待复习', unknown: '待确认', mastered: '家长确认掌握' },
+    { needs_review: '待复习', unknown: '待确认', mastered: '已掌握' },
     w.status,
   );
   row.append(
@@ -291,62 +298,71 @@ function addWord(w = {}) {
       row.remove();
     }),
   );
-  row.dataset.step = String(w.step || 0);
-  const due = el('input');
-  due.type = 'date';
-  due.value = w.nextReview || '';
-  const label = el('label', '下次复习（留空即到期）');
-  label.append(due);
-  row.append(
-    label,
-    action('复习一次', () => {
-      check(word.value.trim(), '请填写知识点');
-      const step = Math.min(4, +row.dataset.step || 0);
-      due.value = shift(today(), [1, 3, 7, 14, 30][step]);
-      row.dataset.step = String(step + 1);
-      cloud.profileDirty = true;
-      notify('下次复习 ' + due.value + '，请保存档案');
-    }),
-  );
   $('words').append(row);
 }
-function profileDraft() {
-  const review = Array.from($('words').children, (row) => {
+function reviewDraft() {
+  return Array.from($('words').children, (row) => {
     const [word, status, note] = row.children;
-    return {
-      word: word.value.trim(),
+    return reviewItem({
+      word: word.value,
       status: status.value,
       note: note.value,
-      step: +row.dataset.step,
-      nextReview: row.querySelector('input[type=date]').value,
-    };
+    });
   }).filter((w) => w.word);
-  return {
-    ...state.profile,
-    id: 'student',
-    ...values('student'),
-    review,
-    updatedAt: now(),
-  };
 }
 on('addWord', () => {
   cloud.profileDirty = true;
   addWord();
+  $('words').lastElementChild.firstElementChild.focus();
 });
 on('saveProfile', async () => {
-  await put('profile', profileDraft());
-  cloud.profileDirty = false;
+  const base = profileFormBase;
+  const draft = { ...base, ...values('student'), review: reviewDraft() };
+  check(
+    new Set(draft.review.map(reviewKey)).size === draft.review.length,
+    '同一复习词汇请只保留一条',
+  );
+  await transact('profile', 'readwrite', (s) => {
+    const store = s('profile');
+    const req = store.get('student');
+    req.onsuccess = () => {
+      // Preserve edits that arrived while the form was open.
+      const latest = req.result || { id: 'student' };
+      const fields = Object.fromEntries(
+        Object.entries(draft).filter(
+          ([field, value]) =>
+            field !== 'review' && !sameRecord(base[field], value),
+        ),
+      );
+      store.put({
+        ...latest,
+        ...fields,
+        review: mergeReviewDraft(base.review, draft.review, latest.review),
+        updatedAt: now(),
+      });
+    };
+  });
   await refresh();
+  profileUI();
   notify('档案已保存');
 });
+function mergeReviewDraft(base = [], draft = [], current = []) {
+  // The Save button applies explicitly edited rows, leaving other rows intact.
+  const rows = new Map(current.map((w) => [reviewKey(w), reviewItem(w)]));
+  const edits = new Map(draft.map((w) => [reviewKey(w), w]));
+  for (const w of base) {
+    const key = reviewKey(w);
+    if (!edits.has(key)) rows.delete(key);
+    else if (sameRecord(edits.get(key), reviewItem(w))) edits.delete(key);
+  }
+  for (const [key, w] of edits) rows.set(key, w);
+  return [...rows.values()];
+}
 function includeWeak(p, words) {
-  const review = [...(p.review || [])];
+  const review = (p.review || []).map(reviewItem);
   for (const word of terms(words)) {
-    const match = review.find(
-      (w) => w.word.toLowerCase() === word.toLowerCase(),
-    );
-    if (match)
-      Object.assign(match, { status: 'needs_review', step: 0, nextReview: '' });
+    const match = review.find((w) => reviewKey(w) === reviewKey({ word }));
+    if (match) match.status = 'needs_review';
     else review.push({ word, status: 'needs_review' });
   }
   return { ...p, id: 'student', review, updatedAt: now() };
@@ -360,12 +376,13 @@ async function saveFeedback(event, weak) {
         s('profile').put(includeWeak(request.result || {}, weak));
     }
   });
-  if (weak) {
-    const current = includeWeak(profileDraft(), weak);
+  if (weak && cloud.profileDirty) {
+    const current = includeWeak({ review: reviewDraft() }, weak);
     $('words').replaceChildren();
     current.review.forEach(addWord);
   }
   await refresh();
+  if (weak && !cloud.profileDirty) profileUI();
   notify('反馈已保存');
 }
 on(
@@ -1044,15 +1061,33 @@ function previewLanguageTargets(ctx) {
         return true;
       });
   };
+  const progressEvidence = '当前进度补充（无学习日期）';
   const buckets = [
-    ['近期及指定范围', ctx.studyTargets.recent, []],
+    [
+      '近期及指定范围',
+      ctx.studyTargets.recent.filter(
+        (row) => row.evidence !== progressEvidence,
+      ),
+      [],
+    ],
+    [
+      progressEvidence,
+      ctx.studyTargets.recent.filter(
+        (row) => row.evidence === progressEvidence,
+      ),
+      [],
+    ],
     ['本次抽到的旧知', ctx.studyTargets.review, []],
     [
       '薄弱点与待复习词',
       ctx.studyTargets.weak,
       ctx.student.review.map((item) => item.word),
     ],
-    ['教材参考页', ctx.material, []],
+    [
+      '教材参考（补充背景）',
+      ctx.material.filter((row) => !row.use.includes('预习')),
+      [],
+    ],
   ];
   for (const [title, rows, reviewWords] of buckets) {
     const vocabulary = unique([
@@ -1114,20 +1149,20 @@ function previewContext() {
         ' 份总结' +
         (size > 30000 ? ' · 超过 30K 目标，可缩小教材范围' : ''),
     ),
+    previewLanguageTargets(ctx),
     el('strong', '教材参考页'),
     previewMaterialPages(ctx.material),
     el(
       'strong',
-      '近期及指定范围重点 · ' +
+      '本次重点 · 实际学习日期窗口 ' +
         ctx.studyTargets.from +
         ' 至 ' +
         ctx.studyTargets.through +
         ' · ' +
         ctx.studyTargets.recent.length +
-        ' 条',
+        ' 条重点（含指定范围及无日期的当前进度）',
     ),
     previewMaterialPages(ctx.studyTargets.recent),
-    previewLanguageTargets(ctx),
   );
   return ctx;
 }
@@ -1138,6 +1173,7 @@ on('copyPrompt', async () => {
     await navigator.clipboard.writeText($('prompt').value);
     notify('已复制，请在 ChatGPT 中粘贴');
   } catch {
+    $('promptDetails').open = true;
     $('prompt').select();
     notify('已全选，请手动复制');
   }
@@ -1758,7 +1794,7 @@ async function boot() {
 function registerOffline() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:')
     navigator.serviceWorker
-      .register('./sw.js')
+      .register('./sw.js', { updateViaCache: 'none' })
       .catch(() => notify('离线缓存启动失败'));
 }
 window.addEventListener('DOMContentLoaded', () => {
