@@ -388,13 +388,17 @@ What would you do if you found an injured bird? | I would ask an adult for help 
             本次指定范围优先。按实际学习日期选近期条目，未填日期的条目按当前进度补充。
             页码按教材印刷页显示，小册子默认按 PDF 页序显示。
           </p>
+          <section aria-labelledby="promptGuidanceTitle">
+            <h3 id="promptGuidanceTitle">发给模型的教材说明</h3>
+            <p id="promptGuidance" class="muted"></p>
+          </section>
           <div id="contextSize"></div>
           <details id="promptDetails">
             <summary>查看或编辑 ChatGPT 提示词</summary>
             <p class="muted">
-              提示词包含生成要求、JSON
-              返回格式，以及首篇练习用到的教材和学习记录。
-              编辑只影响手动复制。发送前请检查私人信息，图片需另行附上。
+              这里显示首篇练习的完整文字请求，包含模型指令、输出格式和教学资料。
+              上方的候选和页码是这些资料的摘要。编辑只影响手动复制。
+              发送前请检查私人信息，图片需另行附上。
             </p>
             <textarea
               id="prompt"
@@ -1019,16 +1023,16 @@ What would you do if you found an injured bird? | I would ask an adult for help 
       </article>
     </main>
     <script src="vendor/fflate.js"></script>
-    <script src="core.js?v=8.0.13"></script>
+    <script src="core.js?v=8.0.14"></script>
     <script src="storage.js"></script>
     <script src="provider.js"></script>
     <script src="player.js"></script>
-    <script src="app.js?v=8.0.13"></script>
+    <script src="app.js?v=8.0.14"></script>
     <script src="recording-upload.js"></script>
     <script src="classroom.js?v=8.0.13"></script>
     <script src="mobile.js"></script>
     <script src="sync.js?v=8.0.13"></script>
-    <script src="onedrive.js?v=8.0.13"></script>
+    <script src="onedrive.js?v=8.0.14"></script>
     <script src="security.js"></script>
     <script src="vault.js"></script>
     <script src="pairing.js"></script>

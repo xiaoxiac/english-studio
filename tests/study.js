@@ -758,7 +758,15 @@ try {
   assert.equal(await language.isVisible(), true);
   assert.equal(await other.locator('#prompt').isVisible(), false);
   await other.click('#promptDetails summary');
-  assert.match(await other.locator('#prompt').inputValue(), /你是儿童英语教师/);
+  const prompt = await other.locator('#prompt').inputValue();
+  const guidance = await other.locator('#promptGuidance').innerText();
+  assert.match(guidance, /KEY VOCABULARY.*TIME EXPRESSIONS/);
+  assert.ok(prompt.includes(guidance));
+  assert.match(prompt, /## 教学任务\n- 你是儿童英语教师/);
+  assert.match(
+    prompt,
+    /## 输出格式[\s\S]*\n\n## 本次教学上下文[\s\S]*\n  "student"/,
+  );
   assert.equal(await other.locator('#prompt').isVisible(), true);
   const recentFocus = language
     .locator('dt')

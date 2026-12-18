@@ -1121,6 +1121,7 @@ function previewLanguageTargets(ctx) {
   );
   return section;
 }
+$('promptGuidance').textContent = textbookHeadingRule;
 function previewContext() {
   const ctx = trainingContext(
     state,
