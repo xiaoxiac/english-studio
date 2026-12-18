@@ -52,9 +52,8 @@ function trainingContext(state, config, index = 0, batchId) {
   const plan = trainingPlan(config.date, config.days);
   const dayIndex = Math.floor(index / config.articles);
   const date = plan[dayIndex].date;
-  const studyTargets = trainingStudyTargets(state, config, date, Math.random);
-  const ctx = buildContext(state, { ...config, date }, studyTargets);
-  ctx.studyTargets = studyTargets;
+  const ctx = buildContext(state, { ...config, date }, true);
+  ctx.studyTargets = trainingReviewTargets(state, ctx, Math.random);
   if (plan.length * config.articles === 1) return ctx;
   const earlier = batchId
     ? state.lessons
@@ -647,141 +646,69 @@ function materialTerms(row) {
     ]),
   );
 }
-function trainingStudyTargets(state, config, date, random) {
-  const cutoff = date > today() ? today() : date;
-  const since = shift(cutoff, -(Number(config.recentDays) || 7) + 1);
+function trainingReviewTargets(state, ctx, random) {
+  const { from, through } = materialDateWindow(ctx.config);
   const courses = new Map(
-    (state.books || [])
-      .filter((b) => !b.courseId && !b.archived)
+    state.books
+      ?.filter((b) => !b.courseId && !b.archived)
       .map((b) => [b.id, b]),
   );
-  const reviewed = new Set(
-    (state.profile?.review || [])
-      .filter((w) => w.status !== 'mastered')
-      .map((w) => w.word.trim().toLowerCase())
-      .filter(Boolean),
-  );
-  const learned = [];
-  const explicit = new Map(
-    (config.bookRanges || []).map((scope) => [scope.courseId, scope]),
-  );
-  for (const b of state.books || []) {
-    const book = courses.get(b.courseId);
+  const included = new Set(ctx.material.map((row) => row.id));
+  const reviewed = new Set(ctx.student.review.map((w) => w.word.toLowerCase()));
+  const weak = [];
+  const pool = [];
+  for (const row of state.books || []) {
+    const course = courses.get(row.courseId);
     if (
-      !book ||
-      b.verificationStatus !== 'parent_confirmed' ||
-      b.studyStatus === 'unlearned' ||
-      b.date > cutoff
+      !course ||
+      included.has(row.id) ||
+      row.verificationStatus !== 'parent_confirmed' ||
+      row.studyStatus === 'unlearned' ||
+      row.date > through
     )
       continue;
-    const content = materialTerms(b);
+    const content = materialTerms(row);
     if (!Object.values(content).some(filled)) continue;
-    const scope = explicit.get(b.courseId);
-    const assigned = scope && matchesStudyScope(b, scope);
-    const progress = textbookPageRange(book.progress);
-    const inProgress =
-      !b.date &&
-      !b.booklet &&
-      progress &&
-      (!book.progressDate || book.progressDate <= cutoff) &&
-      pageInRange(b, progress);
-    const learningDate = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : '';
-    const priority = scope
-      ? assigned
-        ? 0
-        : null
-      : learningDate
-        ? learningDate >= since
-          ? 1
-          : null
-        : inProgress
-          ? 2
-          : null;
-    const evidence =
-      priority === 0
-        ? '生成时指定范围'
-        : priority === 2
-          ? '当前进度补充（无学习日期）'
-          : learningDate
-            ? '实际学习日期'
-            : '家长标记复习';
-    if (priority !== null || learningDate || b.studyStatus === 'review')
-      learned.push({ ...b, ...content, priority, learningDate, evidence });
+    const target = {
+      id: row.id,
+      courseId: row.courseId,
+      book: course.name,
+      date: row.date,
+      booklet: row.booklet,
+      page: row.page,
+      vocabulary: content.vocabulary.slice(0, 420),
+      grammar: content.grammar.slice(0, 420),
+      patterns: content.patterns.slice(0, 250),
+    };
+    const dated = /^\d{4}-\d{2}-\d{2}$/.test(row.date || '');
+    const needsReview =
+      row.studyStatus === 'review' ||
+      (dated &&
+        terms(content.vocabulary).some((word) =>
+          reviewed.has(word.toLowerCase()),
+        ));
+    if (needsReview) {
+      if (ctx.config.review !== false && weak.length < 6) weak.push(target);
+    } else if (dated && row.date < from) {
+      pool.push(target);
+    }
   }
-  const extract = (b) => ({
-    id: b.id,
-    courseId: b.courseId,
-    book: courses.get(b.courseId).name,
-    date: b.date,
-    evidence: b.evidence,
-    booklet: b.booklet,
-    page: b.page,
-    vocabulary: b.vocabulary?.slice(0, 420),
-    grammar: b.grammar?.slice(0, 420),
-    patterns: b.patterns?.slice(0, 250),
-  });
-  const recent = learned
-    .filter((b) => b.priority !== null)
-    .sort(
-      (a, b) =>
-        b.learningDate.localeCompare(a.learningDate) || recentFirst(a, b),
-    );
-  const old = learned.filter(
-    (b) => b.priority === null && b.learningDate && b.learningDate < since,
-  );
-  const weak =
-    config.review === false
-      ? []
-      : learned
-          .filter(
-            (b) =>
-              b.studyStatus === 'review' ||
-              terms(b.vocabulary || '').some((word) =>
-                reviewed.has(word.toLowerCase()),
-              ),
-          )
-          .slice(0, 6);
-  const weakIds = new Set(weak.map((b) => b.id));
-  const pool = old.filter(
-    (b) => !weakIds.has(b.id) && b.studyStatus !== 'review',
-  );
   const review = [];
   while (pool.length && review.length < 4)
     review.push(pool.splice(Math.floor(random() * pool.length), 1)[0]);
-  const balanced = [];
-  const perBook = new Map();
-  for (const priority of [0, 1, 2]) {
-    const recentByBook = new Map();
-    for (const row of recent.filter((entry) => entry.priority === priority)) {
-      if (!recentByBook.has(row.courseId)) recentByBook.set(row.courseId, []);
-      recentByBook.get(row.courseId).push(row);
-    }
-    const group = [...recentByBook.entries()].sort(
-      ([a], [b]) =>
-        Number(b === config.courseId) - Number(a === config.courseId),
-    );
-    for (let round = 0; round < 3; round++) {
-      for (const [id, rows] of group) {
-        const used = perBook.get(id) || 0;
-        if (rows[round] && used < 3 && balanced.length < 18) {
-          balanced.push(rows[round]);
-          perBook.set(id, used + 1);
-        }
-      }
-    }
-  }
+  return { review, weak };
+}
+function materialDateWindow(config) {
+  const through = config.date > today() ? today() : config.date;
   return {
-    from: since,
-    through: cutoff,
-    recent: balanced.map(extract),
-    review: review.map(extract),
-    weak: weak.map(extract),
+    from: shift(through, -(Number(config.recentDays) || 7) + 1),
+    through,
   };
 }
 function buildContext(
   { profile = {}, books = [], events = [], lessons = [] },
   config,
-  studyTargets,
+  daily = false,
 ) {
   const { date, courseId } = config;
   const { history, createdAt, updatedAt, id, verificationStatus, ...student } =
@@ -853,21 +780,15 @@ function buildContext(
       (a.lastPracticed || '').localeCompare(b.lastPracticed || ''),
     );
   student.review = config.review === false ? [] : review.slice(0, 24);
-  const focal = new Map(
-    (studyTargets?.recent || []).map((b, rank) => [
-      b.id,
-      { rank, evidence: b.evidence },
-    ]),
+  const scopes = new Map(
+    (config.bookRanges || []).map((scope) => [scope.courseId, scope]),
   );
-  const targeted = new Set((studyTargets?.recent || []).map((b) => b.courseId));
   const courses = books.filter(
     (b) =>
       !b.courseId &&
       !b.archived &&
-      (targeted.has(b.id) || (!courseId ? !b.supplement : b.id === courseId)),
-  );
-  const scopes = new Map(
-    (config.bookRanges || []).map((scope) => [scope.courseId, scope]),
+      ((daily && scopes.has(b.id)) ||
+        (courseId ? b.id === courseId : daily || !b.supplement)),
   );
   const targets = [
     ...terms(config.focus || ''),
@@ -882,17 +803,51 @@ function buildContext(
     )
     .sort(recentFirst);
   const material = [];
+  const dateWindow = daily ? materialDateWindow(config) : null;
   for (const course of courses) {
-    const progressRange = textbookPageRange(course.progress);
+    const progressRange =
+      daily && course.progressDate > dateWindow.through
+        ? null
+        : textbookPageRange(course.progress);
     const currentPage = progressRange?.end;
     const ranked = [];
     for (const b of related.filter((b) => b.courseId === course.id)) {
-      const focus = focal.get(b.id);
       const scope = scopes.get(course.id);
-      if (studyTargets && scope && !matchesStudyScope(b, scope)) continue;
-      if (studyTargets && courseId && course.id !== courseId && !focus)
-        continue;
       const page = printedPage(b.page);
+      const { history, notes, extractedText, pdfId, imageId, ...detail } = b;
+      Object.assign(detail, materialTerms(b));
+      if (b.includeImage) detail.imageId = imageId;
+      if (daily) {
+        if (b.studyStatus === 'unlearned' || b.date > dateWindow.through)
+          continue;
+        let use;
+        let score = 0;
+        if (scope) {
+          if (!matchesStudyScope(b, scope)) continue;
+          use = '本次指定范围';
+        } else if (
+          progressRange &&
+          !b.booklet &&
+          pageInRange(b, progressRange)
+        ) {
+          use = '当前进度';
+          score = progressRange.end - page;
+        } else if (
+          progressRange &&
+          !b.booklet &&
+          page &&
+          page < progressRange.start &&
+          page >= progressRange.start - 5
+        ) {
+          use = '当前进度前的复习页';
+          score = progressRange.end - page;
+        } else if (!progressRange && b.date >= dateWindow.from) {
+          use = '近期有实际学习日期';
+        } else continue;
+        detail.use = use;
+        ranked.push({ score, detail });
+        continue;
+      }
       const delta = currentPage && page ? page - currentPage : null;
       const match = targets.some(
         (w) =>
@@ -904,8 +859,7 @@ function buildContext(
         b.studyStatus === 'unlearned' ||
         (!currentPage && page && !b.date);
       let score;
-      if (focus) score = focus.rank - focal.size;
-      else if (progressRange && !b.booklet && pageInRange(b, progressRange))
+      if (progressRange && !b.booklet && pageInRange(b, progressRange))
         score = 0;
       else if (b.pinned) score = 1;
       else if (delta !== null && delta < 0 && delta >= -5)
@@ -919,16 +873,11 @@ function buildContext(
       else if (!page || (!currentPage && b.date)) score = 9;
       else if (delta > 0 && delta <= 2) score = 9 + delta;
       else continue;
-      const { history, notes, extractedText, pdfId, imageId, ...detail } = b;
-      Object.assign(detail, materialTerms(b));
-      if (b.includeImage) detail.imageId = imageId;
-      detail.use = focus
-        ? focus.evidence
-        : preview
-          ? '仅预习，不能视为已学或已掌握'
-          : delta === 0
-            ? '当前页'
-            : '参考与复习，不能推定掌握';
+      detail.use = preview
+        ? '仅预习，不能视为已学或已掌握'
+        : delta === 0
+          ? '当前页'
+          : '参考与复习，不能推定掌握';
       ranked.push({ score, detail });
     }
     for (const { detail } of ranked
@@ -1056,13 +1005,10 @@ function promptFor(ctx) {
     sections.push([
       '## 选材顺序与训练权重',
       '- 按 config.mix 调整训练权重，默认近期重点 50%、薄弱点 25%、较早已学 15%、适度拓展 10%。手填 focus 列为本次重点。',
-      '- studyTargets.recent 已按优先级排列。',
-      '  1. 本次指定的章节或页码。',
-      '  2. 时间窗内有实际学习日期的条目。',
-      '  3. 没有日期但位于当前进度内的条目。没有确切学习日期时，避免描述为某天学过。',
+      '- 以 material 中的教材参考页为训练重点。优先用本次指定范围或当前进度，辅以进度前的复习页。没有可用进度时，参考近期已有实际学习日期的教材条目。',
       '- 优先覆盖不同教材。studyTargets.weak 和 student.review 用于薄弱复习，studyTargets.review 是抽样的较早已学条目。',
-      '- 近期证据不足时，优先参考已核实的薄弱点、旧知及课堂与反馈，再做适龄拓展。',
-      '- 教材参考页和预习仅为背景。targetVocabulary 与 targetGrammar 只填本篇实际使用的学习内容，并保留来源 ID。',
+      '- 教材资料不足时，参考已核实的薄弱点、旧知及课堂与反馈，再做适龄拓展。没有确切学习日期时，避免描述为某天学过。',
+      '- targetVocabulary 与 targetGrammar 只填本篇实际使用的学习内容，并保留来源 ID。',
     ]);
   if (ctx.series)
     sections.push([

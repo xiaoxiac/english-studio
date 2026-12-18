@@ -749,12 +749,8 @@ try {
   const references = await other.locator('#contextSize ul').first().innerText();
   assert.match(references, /Sample Reader Book 1 · 教材印刷页 3/);
   assert.match(references, /Sample Reader Book 2 · 教材印刷页 3/);
-  assert.match(
-    references,
-    /Sample Reader Book 1 · Example\.pdf · 小册子页码 1/,
-  );
-  const recent = await other.locator('#contextSize ul').last().innerText();
-  assert.match(recent, /Sample Reader Book 2 · 教材印刷页 3/);
+  assert.doesNotMatch(references, /Example\.pdf/);
+  assert.equal(await other.locator('#contextSize .contextPages').count(), 1);
   const language = other.locator('#contextSize .contextLanguage');
   assert.equal(await language.isVisible(), true);
   assert.equal(await other.locator('#prompt').isVisible(), false);
@@ -771,11 +767,11 @@ try {
   assert.equal(await other.locator('#prompt').isVisible(), true);
   const recentFocus = language
     .locator('dt')
-    .filter({ hasText: '近期及指定范围' })
+    .filter({ hasText: '教材参考页' })
     .locator('xpath=following-sibling::dd[1]');
   assert.deepEqual(
     (await recentFocus.innerText()).replace('词汇 · ', '').split('、').sort(),
-    ['learn', 'read'],
+    ['read'],
   );
   assert.match(await language.innerText(), /^语法 · simple past$/m);
   assert.match(await language.innerText(), /^核心句型 · Did you go\?$/m);

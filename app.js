@@ -226,7 +226,7 @@ async function refresh() {
   );
   $('archivedBooks').hidden = !archived.length;
   $('archiveBook').disabled = !Object.keys(courses).length;
-  options($('dailyForm-courseId'), { '': '各教材近期学习内容', ...courses });
+  options($('dailyForm-courseId'), { '': '各教材当前进度', ...courses });
   dailyRangeFields(courses);
   options($('bookId'), { '': '＋ 添加教材', ...courses });
   options($('transferTarget'), { '': '请选择目标教材', ...courses });
@@ -1061,32 +1061,13 @@ function previewLanguageTargets(ctx) {
         return true;
       });
   };
-  const progressEvidence = '当前进度补充（无学习日期）';
   const buckets = [
-    [
-      '近期及指定范围',
-      ctx.studyTargets.recent.filter(
-        (row) => row.evidence !== progressEvidence,
-      ),
-      [],
-    ],
-    [
-      progressEvidence,
-      ctx.studyTargets.recent.filter(
-        (row) => row.evidence === progressEvidence,
-      ),
-      [],
-    ],
+    ['教材参考页', ctx.material, []],
     ['本次抽到的旧知', ctx.studyTargets.review, []],
     [
       '薄弱点与待复习词',
       ctx.studyTargets.weak,
       ctx.student.review.map((item) => item.word),
-    ],
-    [
-      '教材参考（补充背景）',
-      ctx.material.filter((row) => !row.use.includes('预习')),
-      [],
     ],
   ];
   for (const [title, rows, reviewWords] of buckets) {
@@ -1153,17 +1134,6 @@ function previewContext() {
     previewLanguageTargets(ctx),
     el('strong', '教材参考页'),
     previewMaterialPages(ctx.material),
-    el(
-      'strong',
-      '本次重点 · 实际学习日期窗口 ' +
-        ctx.studyTargets.from +
-        ' 至 ' +
-        ctx.studyTargets.through +
-        ' · ' +
-        ctx.studyTargets.recent.length +
-        ' 条重点（含指定范围及无日期的当前进度）',
-    ),
-    previewMaterialPages(ctx.studyTargets.recent),
   );
   return ctx;
 }
@@ -1305,7 +1275,7 @@ on('generateDaily', () =>
           ].map((k) => [k, ctx[k].map((r) => r.id)]),
         ),
         studyTargetIds: Object.fromEntries(
-          ['recent', 'review', 'weak'].map((key) => [
+          ['review', 'weak'].map((key) => [
             key,
             ctx.studyTargets[key].map((row) => row.id),
           ]),
@@ -1739,7 +1709,7 @@ function setup() {
     difficulty: ['难度', { 自适应: '自适应', 降低: '降低', 提高: '提高' }],
     courseId: ['重点教材', {}],
     recentDays: [
-      '近期学习时间',
+      '无进度时参考的学习日期',
       { 7: '最近 7 天', 14: '最近 14 天', 30: '最近 30 天' },
       '7',
     ],

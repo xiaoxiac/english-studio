@@ -478,23 +478,20 @@ test('weekly training takes verified dated pages across books, samples older kno
     ],
   };
   const collect = (x) => Array.from(x, (item) => item.id);
-  const result = env.trainingStudyTargets(
-    fixture,
-    { courseId: 'od' },
-    cfg.date,
-    () => 0,
-  );
-  assert.deepEqual(collect(result.recent), ['focus', 'boundary']);
-  assert.deepEqual(collect(result.review), ['older']);
-  assert.deepEqual(collect(result.weak), ['weak']);
-  assert.equal(
-    env.trainingStudyTargets(fixture, { review: false }, cfg.date, () => 0).weak
-      .length,
-    0,
-  );
+  const result = env.trainingContext(fixture, { ...cfg, days: 1, articles: 1 });
+  assert.deepEqual(collect(result.material), ['focus', 'boundary']);
+  assert.deepEqual(collect(result.studyTargets.review), ['older']);
+  assert.deepEqual(collect(result.studyTargets.weak), ['weak']);
+  const disabled = env.trainingContext(fixture, {
+    ...cfg,
+    days: 1,
+    articles: 1,
+    review: false,
+  });
+  assert.equal(disabled.studyTargets.weak.length, 0);
 });
 
-test('recent focus orders explicit ranges, actual dates and undated current progress', () => {
+test('daily reference pages follow current progress, explicit ranges and dated fallback', () => {
   const state = {
     books: [
       {
@@ -538,6 +535,7 @@ test('recent focus orders explicit ranges, actual dates and undated current prog
       {
         id: 'outside',
         courseId: 'A',
+        date: '2026-01-09',
         page: '65',
         vocabulary: 'dog',
         verificationStatus: 'parent_confirmed',
@@ -573,18 +571,36 @@ test('recent focus orders explicit ranges, actual dates and undated current prog
     { start: 57, end: 62 },
   );
   const config = {
+    ...cfg,
+    days: 1,
+    articles: 1,
     recentDays: 14,
-    courseId: 'A',
     bookRanges: [{ courseId: 'B', chapter: 'Fox', pages: '1-4' }],
   };
-  const focus = env.trainingStudyTargets(state, config, '2026-01-10', () => 0);
+  const result = env.trainingContext(state, config);
   assert.deepEqual(
-    Array.from(focus.recent, (x) => x.id),
-    ['chapter', 'two-weeks', 'in-range', 'single-progress'],
+    Array.from(result.material, (x) => x.id),
+    [
+      'headings-only',
+      'dated-older-in-range',
+      'in-range',
+      'chapter',
+      'two-weeks',
+      'single-progress',
+    ],
   );
-  assert.deepEqual(
-    Array.from(focus.review, (x) => x.id),
-    ['dated-older-in-range'],
+  assert.equal(
+    result.material.find((x) => x.id === 'headings-only').vocabulary,
+    '',
   );
-  assert.equal(focus.recent.find((x) => x.id === 'chapter').date, undefined);
+  assert.equal(
+    result.material.find((x) => x.id === 'chapter').use,
+    '本次指定范围',
+  );
+  assert.equal(
+    result.material.find((x) => x.id === 'two-weeks').use,
+    '近期有实际学习日期',
+  );
+  assert.equal(result.studyTargets.review.length, 0);
+  assert.equal('recent' in result.studyTargets, false);
 });
