@@ -1097,18 +1097,18 @@ function previewLanguageTargets(ctx) {
       ...reviewWords,
     ]);
     const grammar = unique(
-      rows.flatMap((row) =>
-        [row.grammar, row.patterns].flatMap((value) =>
-          String(value || '').split(/\n+/),
-        ),
-      ),
+      rows.flatMap((row) => String(row.grammar || '').split(/\n+/)),
     );
-    if (!vocabulary.length && !grammar.length) continue;
+    const patterns = unique(
+      rows.flatMap((row) => String(row.patterns || '').split(/\n+/)),
+    );
+    if (!vocabulary.length && !grammar.length && !patterns.length) continue;
     list.append(el('dt', title));
     if (vocabulary.length)
       list.append(el('dd', '词汇 · ' + vocabulary.join('、')));
-    if (grammar.length)
-      list.append(el('dd', '语法与句型 · ' + grammar.join(' / ')));
+    if (grammar.length) list.append(el('dd', '语法 · ' + grammar.join(' / ')));
+    if (patterns.length)
+      list.append(el('dd', '核心句型 · ' + patterns.join(' / ')));
   }
   section.append(
     list.children.length

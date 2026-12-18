@@ -1,10 +1,10 @@
 const prefix = 'english-studio-' + self.registration.scope;
-const version = prefix + 'v8.0.14';
+const version = prefix + 'v8.0.15';
 const assets = [
   './',
   'index.html',
   'app.js',
-  'app.js?v=8.0.14',
+  'app.js?v=8.0.15',
   'core.js',
   'core.js?v=8.0.14',
   'security.js',
@@ -22,7 +22,7 @@ const assets = [
   'sync.js',
   'sync.js?v=8.0.13',
   'onedrive.js',
-  'onedrive.js?v=8.0.14',
+  'onedrive.js?v=8.0.15',
   'vendor/msal-browser.min.js',
   'vendor/mediabunny.min.mjs',
   'provider.js',

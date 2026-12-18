@@ -714,6 +714,7 @@ try {
           vocabulary:
             'KEY VOCABULARY 关键词汇、TIME EXPRESSIONS 时间表达法\nread',
           grammar: 'GRAMMAR FOCUS 语法重点：simple past',
+          patterns: 'Did you go?',
         });
       }
       s('textbooks').put({
@@ -776,7 +777,10 @@ try {
     (await recentFocus.innerText()).replace('词汇 · ', '').split('、').sort(),
     ['learn', 'read'],
   );
-  assert.match(await language.innerText(), /语法与句型 · simple past/);
+  assert.match(await language.innerText(), /^语法 · simple past$/m);
+  assert.match(await language.innerText(), /^核心句型 · Did you go\?$/m);
+  assert.match(prompt, /"grammar": "simple past"/);
+  assert.match(prompt, /"patterns": "Did you go\?"/);
   assert.doesNotMatch(
     await language.innerText(),
     /KEY VOCABULARY|TIME EXPRESSIONS|GRAMMAR FOCUS/,

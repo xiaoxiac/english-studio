@@ -16,3 +16,4 @@ build/
 
 student-*.json
 student-*.md
+/local-lab/
