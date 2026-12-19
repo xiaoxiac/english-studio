@@ -1002,39 +1002,51 @@ function previewMaterialPages(rows) {
   const books = new Map(
     state.books.filter((book) => !book.courseId).map((book) => [book.id, book]),
   );
+  const order = [
+    '本次指定范围',
+    '当前进度',
+    '当前进度前的复习页',
+    '近期有实际学习日期',
+    '当前页',
+    '参考与复习，不能推定掌握',
+    '仅预习，不能视为已学或已掌握',
+  ];
+  const rank = (key) => {
+    const at = order.indexOf(key);
+    return at === -1 ? order.length : at;
+  };
   const groups = new Map();
   for (const row of rows) {
-    const key = JSON.stringify([row.courseId, row.booklet || '']);
-    if (!groups.has(key)) {
-      const book = books.get(row.courseId);
-      const title = book
-        ? [book.name, book.edition, book.level].filter(Boolean).join(' ')
-        : row.book || '未命名教材';
-      groups.set(key, {
-        title,
-        booklet: row.booklet,
-        pages: new Set(),
-        unnumbered: 0,
-      });
-    }
-    const group = groups.get(key);
-    if (row.page) group.pages.add(String(row.page));
-    else group.unnumbered++;
+    const key = row.use || '其他参考';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
   }
   const list = el('ul', null, 'contextPages');
-  for (const { title, booklet, pages, unnumbered } of groups.values()) {
-    const row = el('li');
-    row.append(el('strong', title), ' · ');
-    if (booklet) row.append(booklet.split(/[\\/]/).at(-1), ' · ');
-    if (pages.size)
-      row.append(
-        (booklet ? '小册子页码 ' : '教材印刷页 ') + [...pages].join('、'),
+  for (const key of [...groups.keys()].sort((a, b) => rank(a) - rank(b))) {
+    const items = el('ul');
+    for (const row of groups.get(key)) {
+      const book = books.get(row.courseId);
+      const parts = [
+        book
+          ? [book.name, book.edition, book.level].filter(Boolean).join(' ')
+          : row.book || '未命名教材',
+      ];
+      if (row.booklet) parts.push(row.booklet.split(/[\\/]/).at(-1));
+      parts.push(
+        row.page
+          ? (row.booklet ? '小册子页码 ' : '教材印刷页 ') + row.page
+          : '未填页码',
       );
-    if (unnumbered)
-      row.append((pages.size ? ' · 另有 ' : '') + unnumbered + ' 条未填页码');
-    list.append(row);
+      items.append(el('li', parts.join(' · ')));
+    }
+    const group = el('li');
+    group.append(
+      el('strong', key + ' · ' + groups.get(key).length + ' 条'),
+      items,
+    );
+    list.append(group);
   }
-  if (!groups.size) list.append(el('li', '无'));
+  if (!rows.length) list.append(el('li', '无'));
   return list;
 }
 function previewLanguageTargets(ctx) {
@@ -1064,11 +1076,7 @@ function previewLanguageTargets(ctx) {
   const buckets = [
     ['教材参考页', ctx.material, []],
     ['本次抽到的旧知', ctx.studyTargets.review, []],
-    [
-      '薄弱点与待复习词',
-      ctx.studyTargets.weak,
-      ctx.student.review.map((item) => item.word),
-    ],
+    ['薄弱点与待复习词', [], ctx.student.review.map((item) => item.word)],
   ];
   for (const [title, rows, reviewWords] of buckets) {
     const vocabulary = unique([
@@ -1124,8 +1132,8 @@ function previewContext() {
         ' 条反馈 · ' +
         '旧知 ' +
         (ctx.studyTargets?.review.length || 0) +
-        ' 条 · 教材薄弱点 ' +
-        (ctx.studyTargets?.weak.length || 0) +
+        ' 条 · 待复习词 ' +
+        ctx.student.review.length +
         ' 条 · ' +
         ctx.summaries.length +
         ' 份总结' +
@@ -1274,12 +1282,9 @@ on('generateDaily', () =>
             'previous',
           ].map((k) => [k, ctx[k].map((r) => r.id)]),
         ),
-        studyTargetIds: Object.fromEntries(
-          ['review', 'weak'].map((key) => [
-            key,
-            ctx.studyTargets[key].map((row) => row.id),
-          ]),
-        ),
+        studyTargetIds: {
+          review: ctx.studyTargets.review.map((row) => row.id),
+        },
         profileUpdated: state.profile.updatedAt,
       });
       await transact(['lessons', 'learningEvents'], 'readwrite', (s) => {

@@ -38,7 +38,7 @@ function setupClassroom() {
     unit: 'Unit',
     lesson: 'Lesson',
     page: '教材页码',
-    date: ['实际学习日期（未学可留空）', 'date'],
+    date: ['实际学习日期（是否已学按当前进度判断）', 'date'],
     text: ['原文或对话', 'area'],
     vocabulary: '词汇',
     grammar: '语法',
@@ -48,16 +48,6 @@ function setupClassroom() {
     verificationStatus: [
       '核实状态',
       { parent_confirmed: '已核实', pending: '待核实' },
-    ],
-    studyStatus: [
-      '学习状态（与核实分开）',
-      {
-        '': '未标记',
-        unlearned: '未学习',
-        learning: '学习中',
-        review: '需复习',
-        mastered: '家长确认掌握',
-      },
     ],
     pinned: ['优先用于该教材的生成', 'checkbox'],
     includeImage: ['附带 PDF 页图片（API）', 'checkbox'],

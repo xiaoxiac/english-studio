@@ -469,6 +469,16 @@ function matchesStudyScope(row, scope) {
     (!scope.pages || pageInRange(row, textbookPageRange(scope.pages)))
   );
 }
+// Whether a page has been studied is derived from the course progress instead
+// of a stored status: pages at or before the progress end are covered. Rows
+// without a printable page, booklets and courses without a parseable progress
+// stay unknown (null) so dated evidence can still decide.
+function studiedByProgress(row, course) {
+  const range = textbookPageRange(course?.progress);
+  const page = printedPage(row?.page);
+  if (!range || page === null || row?.booklet) return null;
+  return page <= range.end;
+}
 function spokenPage(text) {
   const digits =
     /(?:\bpage\s+([1-9]\d{0,3})\b|第?\s*([1-9]\d{0,3})\s*页)/i.exec(text);
@@ -655,7 +665,6 @@ function trainingReviewTargets(state, ctx, random) {
   );
   const included = new Set(ctx.material.map((row) => row.id));
   const reviewed = new Set(ctx.student.review.map((w) => w.word.toLowerCase()));
-  const weak = [];
   const pool = [];
   for (const row of state.books || []) {
     const course = courses.get(row.courseId);
@@ -663,40 +672,40 @@ function trainingReviewTargets(state, ctx, random) {
       !course ||
       included.has(row.id) ||
       row.verificationStatus !== 'parent_confirmed' ||
-      row.studyStatus === 'unlearned' ||
+      studiedByProgress(row, course) === false ||
       row.date > through
     )
       continue;
     const content = materialTerms(row);
     if (!Object.values(content).some(filled)) continue;
-    const target = {
-      id: row.id,
-      courseId: row.courseId,
-      book: course.name,
-      date: row.date,
-      booklet: row.booklet,
-      page: row.page,
-      vocabulary: content.vocabulary.slice(0, 420),
-      grammar: content.grammar.slice(0, 420),
-      patterns: content.patterns.slice(0, 250),
-    };
     const dated = /^\d{4}-\d{2}-\d{2}$/.test(row.date || '');
-    const needsReview =
-      row.studyStatus === 'review' ||
-      (dated &&
-        terms(content.vocabulary).some((word) =>
-          reviewed.has(word.toLowerCase()),
-        ));
-    if (needsReview) {
-      if (ctx.config.review !== false && weak.length < 6) weak.push(target);
-    } else if (dated && row.date < from) {
-      pool.push(target);
-    }
+    // Rows carrying the student's weak words are rehearsed through
+    // student.review, so keep them out of the old-knowledge pool.
+    if (
+      dated &&
+      terms(content.vocabulary).some((word) => reviewed.has(word.toLowerCase()))
+    )
+      continue;
+    const studied = studiedByProgress(row, course);
+    if (
+      studied === true ? !(dated && row.date >= from) : dated && row.date < from
+    )
+      pool.push({
+        id: row.id,
+        courseId: row.courseId,
+        book: course.name,
+        date: row.date,
+        booklet: row.booklet,
+        page: row.page,
+        vocabulary: content.vocabulary.slice(0, 420),
+        grammar: content.grammar.slice(0, 420),
+        patterns: content.patterns.slice(0, 250),
+      });
   }
   const review = [];
   while (pool.length && review.length < 4)
     review.push(pool.splice(Math.floor(random() * pool.length), 1)[0]);
-  return { review, weak };
+  return { review };
 }
 function materialDateWindow(config) {
   const through = config.date > today() ? today() : config.date;
@@ -818,7 +827,10 @@ function buildContext(
       Object.assign(detail, materialTerms(b));
       if (b.includeImage) detail.imageId = imageId;
       if (daily) {
-        if (b.studyStatus === 'unlearned' || b.date > dateWindow.through)
+        if (
+          studiedByProgress(b, course) === false ||
+          b.date > dateWindow.through
+        )
           continue;
         let use;
         let score = 0;
@@ -854,9 +866,10 @@ function buildContext(
           w &&
           [b.vocabulary, b.grammar, b.text].join(' ').toLowerCase().includes(w),
       );
+      const studied = studiedByProgress(b, course);
       const preview =
         (delta > 0 && !b.date) ||
-        b.studyStatus === 'unlearned' ||
+        studied === false ||
         (!currentPage && page && !b.date);
       let score;
       if (progressRange && !b.booklet && pageInRange(b, progressRange))
@@ -864,12 +877,7 @@ function buildContext(
       else if (b.pinned) score = 1;
       else if (delta !== null && delta < 0 && delta >= -5)
         score = 2 + Math.abs(delta);
-      else if (
-        !preview &&
-        (match || b.studyStatus === 'review') &&
-        (currentPage || !page || b.date)
-      )
-        score = 8;
+      else if (!preview && match && (currentPage || !page || b.date)) score = 8;
       else if (!page || (!currentPage && b.date)) score = 9;
       else if (delta > 0 && delta <= 2) score = 9 + delta;
       else continue;
@@ -1006,7 +1014,7 @@ function promptFor(ctx) {
       '## 选材顺序与训练权重',
       '- 按 config.mix 调整训练权重，默认近期重点 50%、薄弱点 25%、较早已学 15%、适度拓展 10%。手填 focus 列为本次重点。',
       '- 以 material 中的教材参考页为训练重点。优先用本次指定范围或当前进度，辅以进度前的复习页。没有可用进度时，参考近期已有实际学习日期的教材条目。',
-      '- 优先覆盖不同教材。studyTargets.weak 和 student.review 用于薄弱复习，studyTargets.review 是抽样的较早已学条目。',
+      '- 优先覆盖不同教材。student.review 是待复习的薄弱词，studyTargets.review 是抽样的较早已学条目。',
       '- 教材资料不足时，参考已核实的薄弱点、旧知及课堂与反馈，再做适龄拓展。没有确切学习日期时，避免描述为某天学过。',
       '- targetVocabulary 与 targetGrammar 只填本篇实际使用的学习内容，并保留来源 ID。',
     ]);

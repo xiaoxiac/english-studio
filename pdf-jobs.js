@@ -948,7 +948,7 @@ function duplicateMaterialGroups(books, courseId) {
     ].sort((a, b) => a - b);
     const rank = (row) =>
       8 * Number(!!row.history?.length || row.pinned || row.includeImage) +
-      4 * Number(!!row.date || !!row.studyStatus) +
+      4 * Number(!!row.date) +
       2 * Number(row.verificationStatus === 'parent_confirmed');
     items.sort(
       (a, b) =>

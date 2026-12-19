@@ -449,7 +449,7 @@ test('daily replies accept only unambiguous wrappers and retain content checks',
     assert.throws(() => env.dailyLessonObject(value, cfg.date));
 });
 
-test('weekly training takes verified dated pages across books, samples older knowledge and separates weak items', () => {
+test('weekly training takes verified dated pages across books, samples older knowledge and keeps weak words in the profile', () => {
   const material = (courseId, id, date, fields = {}) => ({
     courseId,
     id,
@@ -460,20 +460,21 @@ test('weekly training takes verified dated pages across books, samples older kno
     ...fields,
   });
   const fixture = {
+    profile: { review: [{ word: 'weak', status: 'needs_review' }] },
     books: [
-      { id: 'od', name: 'Oxford Discover' },
+      { id: 'od', name: 'Oxford Discover', progress: '第 4–8 页' },
       { id: 'school', name: 'School', supplement: true },
       { id: 'old', name: 'Archive', archived: true },
-      material('od', 'focus', '2026-01-08'),
+      material('od', 'focus', '2026-01-08', { page: '6' }),
       material('school', 'boundary', '2026-01-04'),
       material('old', 'archived', '2026-01-09'),
-      material('od', 'weak', '2026-01-02', { studyStatus: 'review' }),
+      material('od', 'weak', '2026-01-02'),
       material('od', 'older', '2026-01-03'),
       material('school', 'later', '2026-01-11'),
       material('od', 'not checked', '2026-01-09', {
         verificationStatus: 'pending',
       }),
-      material('od', 'not studied', '2026-01-09', { studyStatus: 'unlearned' }),
+      material('od', 'ahead', '2026-01-09', { page: '12' }),
       material('school', 'undated', ''),
     ],
   };
@@ -481,14 +482,17 @@ test('weekly training takes verified dated pages across books, samples older kno
   const result = env.trainingContext(fixture, { ...cfg, days: 1, articles: 1 });
   assert.deepEqual(collect(result.material), ['focus', 'boundary']);
   assert.deepEqual(collect(result.studyTargets.review), ['older']);
-  assert.deepEqual(collect(result.studyTargets.weak), ['weak']);
+  assert.deepEqual(
+    result.student.review.map((w) => w.word),
+    ['weak'],
+  );
   const disabled = env.trainingContext(fixture, {
     ...cfg,
     days: 1,
     articles: 1,
     review: false,
   });
-  assert.equal(disabled.studyTargets.weak.length, 0);
+  assert.equal(disabled.student.review.length, 0);
 });
 
 test('daily reference pages follow current progress, explicit ranges and dated fallback', () => {
